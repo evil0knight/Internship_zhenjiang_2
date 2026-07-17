@@ -1,0 +1,12 @@
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/list.c
+bsp_test\list.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdlib.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h
+bsp_test\list.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stddef.h
+bsp_test\list.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdint.h
+bsp_test\list.o: ../Core/Inc/FreeRTOSConfig.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/projdefs.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/portable.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/deprecated_definitions.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/portmacro.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/mpu_wrappers.h
+bsp_test\list.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/list.h

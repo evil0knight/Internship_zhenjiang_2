@@ -1,0 +1,16 @@
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/tasks.c
+bsp_test\tasks.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdlib.h
+bsp_test\tasks.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\string.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h
+bsp_test\tasks.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stddef.h
+bsp_test\tasks.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdint.h
+bsp_test\tasks.o: ../Core/Inc/FreeRTOSConfig.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/projdefs.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/portable.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/deprecated_definitions.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/portmacro.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/mpu_wrappers.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/task.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/list.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/timers.h
+bsp_test\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/stack_macros.h

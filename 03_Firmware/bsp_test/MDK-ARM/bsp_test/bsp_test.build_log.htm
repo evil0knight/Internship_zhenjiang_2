@@ -1,0 +1,73 @@
+<html>
+<body>
+<pre>
+<h1>µVision Build Log</h1>
+<h2>Tool Versions:</h2>
+IDE-Version: ¦ÌVision V5.38.0.0
+Copyright (C) 2022 ARM Ltd and ARM Germany GmbH. All rights reserved.
+License Information: 1 1744393991@qq.com, 11, LIC=14HV2-9CW6E-NNDAF-62XN9-HEEBC-IXHJE
+ 
+Tool Versions:
+Toolchain:       MDK-ARM Plus  Version: 5.38.0.0
+Toolchain Path:  E:\ProgramFile\MDK\core\ARM\ARMCC\Bin
+C Compiler:      Armcc.exe V5.06 update 7 (build 960)
+Assembler:       Armasm.exe V5.06 update 7 (build 960)
+Linker/Locator:  ArmLink.exe V5.06 update 7 (build 960)
+Library Manager: ArmAr.exe V5.06 update 7 (build 960)
+Hex Converter:   FromElf.exe V5.06 update 7 (build 960)
+CPU DLL:         SARMCM3.DLL V5.38.0.0
+Dialog DLL:      DCM.DLL V1.17.5.0
+Target DLL:      Segger\JL2CM3.dll V2.99.42.0
+Dialog DLL:      TCM.DLL V1.56.4.0
+ 
+<h2>Project:</h2>
+D:\work_place\zhenjiang_AUV\03_Firmware\bsp_test\MDK-ARM\bsp_test.uvprojx
+Project File Date:  07/16/2026
+
+<h2>Output:</h2>
+*** Using Compiler 'V5.06 update 7 (build 960)', folder: 'E:\ProgramFile\MDK\core\ARM\ARMCC\Bin'
+Build target 'bsp_test'
+compiling temp_dept_handler.c...
+../../BSP/temp_dept/handler/inc/temp_dept_handler.h(39): warning:  #66-D: enumeration value is out of "int" range
+      TEMP_DEPT_HANDLER_RESERVED = 0x8FFFFFFF
+..\..\BSP\temp_dept\handler\src\temp_dept_handler.c: 1 warning, 0 errors
+compiling MS5837_driver.c...
+compiling freertos.c...
+../../BSP/temp_dept/handler/inc/temp_dept_handler.h(39): warning:  #66-D: enumeration value is out of "int" range
+      TEMP_DEPT_HANDLER_RESERVED = 0x8FFFFFFF
+../Core/Src/freertos.c(320): warning:  #144-D: a value of type "uint32_t (*)(void)" cannot be used to initialize an entity of type "uint32_t (*)(void *const)"
+        .pf_get_tick_count = HAL_GetTick
+../Core/Src/freertos.c(329): warning:  #144-D: a value of type "void (*)(const TickType_t)" cannot be used to initialize an entity of type "temp_dept_status_t (*)(uint32_t)"
+        .pf_os_delay_ms         = vTaskDelay,
+../Core/Src/freertos.c: 3 warnings, 0 errors
+compiling main.c...
+linking...
+Program Size: Code=21176 RO-data=656 RW-data=232 ZI-data=19992  
+FromELF: creating hex file...
+"bsp_test\bsp_test.axf" - 0 Error(s), 4 Warning(s).
+
+<h2>Software Packages used:</h2>
+
+Package Vendor: ARM
+                http://www.keil.com/pack/ARM.CMSIS.5.9.0.pack
+                ARM.CMSIS.5.9.0
+                CMSIS (Common Microcontroller Software Interface Standard)
+   * Component: CORE Version: 5.6.0
+
+Package Vendor: Keil
+                https://www.keil.com/pack/Keil.STM32F4xx_DFP.2.17.1.pack
+                Keil.STM32F4xx_DFP.2.17.1
+                STMicroelectronics STM32F4 Series Device Support, Drivers and Examples
+
+<h2>Collection of Component include folders:</h2>
+  ./RTE/_bsp_test
+  E:/ProgramFile/MDK/pack/ARM/CMSIS/5.9.0/CMSIS/Core/Include
+  E:/ProgramFile/MDK/pack/Keil/STM32F4xx_DFP/2.17.1/Drivers/CMSIS/Device/ST/STM32F4xx/Include
+
+<h2>Collection of Component Files used:</h2>
+
+   * Component: ARM::CMSIS:CORE:5.6.0
+Build Time Elapsed:  00:00:02
+</pre>
+</body>
+</html>

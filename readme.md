@@ -6,7 +6,7 @@
 
 ---
 
-1. [参考资料](00_Reference)
+1. [参考资料](00_Reference/参考资料MOC.md)
 2. [功能罗列](01_Function_Map)
 3. [硬件部分](02_Hardware)
 4. [固件](03_Firmware)
@@ -16,3 +16,5 @@
 8. [项目相关工具](07_Tools)
 
 ---
+
+03_Firmware\Keil5_project,这个是模版文件,空的,但是可以编译,固件库已经在里面了,但是还要下载个pack到keil里去

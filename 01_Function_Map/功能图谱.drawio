@@ -1,0 +1,331 @@
+<mxfile host="app.diagrams.net" agent="Claude">
+  <diagram name="ROV功能图谱" id="rov-function-map">
+    <mxGraphModel dx="2423" dy="417" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1200" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="root" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1A237E;strokeColor=#0D47A1;fontColor=#ffffff;fontSize=16;fontStyle=1;arcSize=20;" value="ROV 系统功能图谱" vertex="1">
+          <mxGeometry height="50" width="200" x="620" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_01" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod01" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_02" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod02" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_03" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod03" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_04" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod04" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_05" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod05" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_06" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod06" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_root_07" edge="1" parent="1" source="root" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#455A64;strokeWidth=2;" target="mod07" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod01" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1565C0;strokeColor=#0D47A1;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="01 推进器控制" vertex="1">
+          <mxGeometry height="40" width="160" x="100" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mod01_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=11;" value="PWM驱动(8路)" vertex="1">
+          <mxGeometry height="30" width="130" x="-60" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mod01_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=11;" value="推力分配矩阵&#xa;Vector8_Mixer()" vertex="1">
+          <mxGeometry height="30" width="130" x="-60" y="205" as="geometry" />
+        </mxCell>
+        <mxCell id="mod01_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=11;" value="限幅/死区/急停" vertex="1">
+          <mxGeometry height="30" width="130" x="-60" y="145" as="geometry" />
+        </mxCell>
+        <mxCell id="mod01_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=11;" value="8电机(4水平+4垂直)" vertex="1">
+          <mxGeometry height="30" width="130" x="-60" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod01_1" edge="1" parent="1" source="mod01" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64B5F6;" target="mod01_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod01_2" edge="1" parent="1" source="mod01" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64B5F6;" target="mod01_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod01_3" edge="1" parent="1" source="mod01" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64B5F6;" target="mod01_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod01_4" edge="1" parent="1" source="mod01" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64B5F6;" target="mod01_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#00838F;strokeColor=#006064;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="02 姿态控制" vertex="1">
+          <mxGeometry height="40" width="160" x="300" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E0F7FA;strokeColor=#00838F;fontSize=11;" value="IMU数据读取&#xa;JY9018 I2C1(0x50)" vertex="1">
+          <mxGeometry height="30" width="140" x="170" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E0F7FA;strokeColor=#00838F;fontSize=11;" value="零偏校准&#xa;200次采样" vertex="1">
+          <mxGeometry height="30" width="110" x="340" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E0F7FA;strokeColor=#00838F;fontSize=11;" value="姿态解算&#xa;Mahony/Madgwick" vertex="1">
+          <mxGeometry height="30" width="140" x="170" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E0F7FA;strokeColor=#00838F;fontSize=11;" value="外环P(角度→角速度)" vertex="1">
+          <mxGeometry height="30" width="140" x="340" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod02_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E0F7FA;strokeColor=#00838F;fontSize=11;" value="内环LADRC&#xa;角速度闭环+ESO dt=5ms" vertex="1">
+          <mxGeometry height="30" width="265" x="195" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod02_1" edge="1" parent="1" source="mod02" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4DD0E1;" target="mod02_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod02_2" edge="1" parent="1" source="mod02" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4DD0E1;" target="mod02_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod02_3" edge="1" parent="1" source="mod02" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4DD0E1;" target="mod02_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod02_4" edge="1" parent="1" source="mod02" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4DD0E1;" target="mod02_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod02_5" edge="1" parent="1" source="mod02" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#4DD0E1;" target="mod02_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2E7D32;strokeColor=#1B5E20;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="03 深度控制" vertex="1">
+          <mxGeometry height="40" width="160" x="540" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=11;" value="MS5837驱动&#xa;I2C1(0x76)" vertex="1">
+          <mxGeometry height="30" width="130" x="490" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=11;" value="PROM校准+CRC校验" vertex="1">
+          <mxGeometry height="30" width="130" x="635" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=11;" value="二阶温度补偿" vertex="1">
+          <mxGeometry height="30" width="130" x="490" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=11;" value="压力→水深&#xa;卡尔曼滤波(KF_Depth)" vertex="1">
+          <mxGeometry height="30" width="130" x="635" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod03_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=11;" value="定深LADRC&#xa;水面保护(&lt;0.02m禁上浮)" vertex="1">
+          <mxGeometry height="30" width="275" x="490" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod03_1" edge="1" parent="1" source="mod03" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#66BB6A;" target="mod03_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod03_2" edge="1" parent="1" source="mod03" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#66BB6A;" target="mod03_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod03_3" edge="1" parent="1" source="mod03" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#66BB6A;" target="mod03_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod03_4" edge="1" parent="1" source="mod03" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#66BB6A;" target="mod03_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod03_5" edge="1" parent="1" source="mod03" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#66BB6A;" target="mod03_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E65100;strokeColor=#BF360C;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="04 通信" vertex="1">
+          <mxGeometry height="40" width="160" x="820" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=11;" value="物理层&#xa;UART/TCP" vertex="1">
+          <mxGeometry height="30" width="120" x="770" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=11;" value="协议栈&#xa;0xAA帧头+CRC+0xFF帧尾" vertex="1">
+          <mxGeometry height="30" width="160" x="905" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=11;" value="指令解析/派发&#xa;1000Hz CommondTask" vertex="1">
+          <mxGeometry height="30" width="160" x="770" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=11;" value="传感器回传&#xa;100Hz LogTask" vertex="1">
+          <mxGeometry height="30" width="120" x="945" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod04_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=11;" value="超时保护/断连停机" vertex="1">
+          <mxGeometry height="30" width="295" x="770" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod04_1" edge="1" parent="1" source="mod04" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FF9800;" target="mod04_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod04_2" edge="1" parent="1" source="mod04" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FF9800;" target="mod04_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod04_3" edge="1" parent="1" source="mod04" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FF9800;" target="mod04_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod04_4" edge="1" parent="1" source="mod04" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FF9800;" target="mod04_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod04_5" edge="1" parent="1" source="mod04" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#FF9800;" target="mod04_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#6A1B9A;strokeColor=#4A148C;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="05 上位机" vertex="1">
+          <mxGeometry height="40" width="160" x="1100" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="手柄输入 pygame" vertex="1">
+          <mxGeometry height="30" width="130" x="1070" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="遥测显示&#xa;pyqtgraph实时波形" vertex="1">
+          <mxGeometry height="30" width="130" x="1195" y="175" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="3D姿态显示" vertex="1">
+          <mxGeometry height="30" width="130" x="1070" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="在线调参界面" vertex="1">
+          <mxGeometry height="30" width="130" x="1195" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="视频接收(SendVideo)" vertex="1">
+          <mxGeometry height="30" width="130" x="1065" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="mod05_6" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=11;" value="数据日志记录" vertex="1">
+          <mxGeometry height="30" width="130" x="1195" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_1" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_2" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_3" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_4" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_5" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod05_6" edge="1" parent="1" source="mod05" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#AB47BC;" target="mod05_6" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#C62828;strokeColor=#8E0000;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="06 安全系统 HMS" vertex="1">
+          <mxGeometry height="40" width="160" x="100" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;" value="任务心跳监控&#xa;CONTROL/NAV/DEPTH" vertex="1">
+          <mxGeometry height="30" width="140" x="30" y="405" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;" value="通信看门狗" vertex="1">
+          <mxGeometry height="30" width="110" x="185" y="405" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;" value="I2C互斥锁+200ms超时" vertex="1">
+          <mxGeometry height="30" width="140" x="30" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;" value="传感器异常检测" vertex="1">
+          <mxGeometry height="30" width="110" x="185" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;" value="漏水/过流/过热" vertex="1">
+          <mxGeometry height="30" width="140" x="30" y="495" as="geometry" />
+        </mxCell>
+        <mxCell id="mod06_6" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=11;fontStyle=1;" value="紧急上浮" vertex="1">
+          <mxGeometry height="30" width="110" x="185" y="495" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_1" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_2" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_3" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_4" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_5" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod06_6" edge="1" parent="1" source="mod06" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#EF5350;" target="mod06_6" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod07" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#37474F;strokeColor=#263238;fontColor=#ffffff;fontSize=13;fontStyle=1;" value="07 系统管理" vertex="1">
+          <mxGeometry height="40" width="160" x="400" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="mod07_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ECEFF1;strokeColor=#37474F;fontSize=11;" value="参数Flash存储&#xa;magic+checksum" vertex="1">
+          <mxGeometry height="30" width="130" x="340" y="405" as="geometry" />
+        </mxCell>
+        <mxCell id="mod07_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ECEFF1;strokeColor=#37474F;fontSize=11;" value="模式切换&#xa;手动/自稳/定深" vertex="1">
+          <mxGeometry height="30" width="130" x="485" y="405" as="geometry" />
+        </mxCell>
+        <mxCell id="mod07_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ECEFF1;strokeColor=#37474F;fontSize=11;" value="速度档位(3档)" vertex="1">
+          <mxGeometry height="30" width="130" x="340" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="mod07_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ECEFF1;strokeColor=#37474F;fontSize=11;" value="系统自检" vertex="1">
+          <mxGeometry height="30" width="130" x="485" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod07_1" edge="1" parent="1" source="mod07" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#78909C;" target="mod07_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod07_2" edge="1" parent="1" source="mod07" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#78909C;" target="mod07_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod07_3" edge="1" parent="1" source="mod07" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#78909C;" target="mod07_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_mod07_4" edge="1" parent="1" source="mod07" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#78909C;" target="mod07_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1A237E;strokeColor=#0D47A1;fontColor=#ffffff;fontSize=12;fontStyle=1;arcSize=15;" value="FreeRTOS 任务调度" vertex="1">
+          <mxGeometry height="35" width="200" x="660" y="360" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="ControlTask (~1kHz)" vertex="1">
+          <mxGeometry height="25" width="95" x="660" y="415" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="IMUTask (200Hz)" vertex="1">
+          <mxGeometry height="25" width="95" x="765" y="415" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="CommondTask (1kHz)" vertex="1">
+          <mxGeometry height="25" width="95" x="660" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="LogTask (100Hz)" vertex="1">
+          <mxGeometry height="25" width="95" x="765" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="DepthTask (1kHz)" vertex="1">
+          <mxGeometry height="25" width="95" x="660" y="485" as="geometry" />
+        </mxCell>
+        <mxCell id="rtos_6" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=10;" value="WatchDogTask (10Hz)" vertex="1">
+          <mxGeometry height="25" width="95" x="765" y="485" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_1" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_2" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_2" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_3" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_3" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_4" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_4" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_5" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_5" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge_rtos_6" edge="1" parent="1" source="rtos" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#5C6BC0;" target="rtos_6" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="i2c_bus" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF9C4;strokeColor=#F9A825;fontColor=#333333;fontSize=10;fontStyle=1;align=left;" value="I2C1 总线&#xa;PB07=SDA / PB06=SCL&#xa;MS5837(0x76) + JY9018(0x50)&#xa;osMutex互斥 + 200ms超时" vertex="1">
+          <mxGeometry height="75" width="150" x="720" y="537.5" as="geometry" />
+        </mxCell>
+        <mxCell id="hw_note" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFEBE9;strokeColor=#6D4C41;fontColor=#333333;fontSize=10;align=left;" value="硬件映射&lt;br&gt;主控: stm32F407vet6&lt;br&gt;电机: 8路PWM(TIM1/2/3)&lt;br&gt;深度: I2C1(0x76)&lt;br&gt;IMU :  I2C1(0x50)&lt;br&gt;通信: UART1" vertex="1">
+          <mxGeometry height="105" width="180" x="1100" y="360" as="geometry" />
+        </mxCell>
+        <mxCell id="mode_note" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE4EC;strokeColor=#C2185B;fontColor=#333333;fontSize=10;align=left;" value="控制模式&#xa;X: 手动模式&#xa;Y: 自稳模式(LADRC)&#xa;B: 定深模式(LADRC)&#xa;A: 在线调参" vertex="1">
+          <mxGeometry height="90" width="140" x="340" y="530" as="geometry" />
+        </mxCell>
+        <mxCell id="ladrc_note" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontColor=#333333;fontSize=9;align=left;" value="" vertex="1">
+          <mxGeometry height="90" width="160" x="530" y="530" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#263238;strokeColor=#000000;fontColor=#ffffff;fontSize=11;fontStyle=1;" value="图例" vertex="1">
+          <mxGeometry height="20" width="50" x="1250" y="530" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1565C0;strokeColor=#0D47A1;fontColor=#ffffff;fontSize=9;" value="功能模块" vertex="1">
+          <mxGeometry height="20" width="70" x="1250" y="560" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=9;" value="子功能" vertex="1">
+          <mxGeometry height="20" width="60" x="1330" y="560" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFEBEE;strokeColor=#C62828;fontSize=9;" value="安全/关键" vertex="1">
+          <mxGeometry height="20" width="70" x="1250" y="590" as="geometry" />
+        </mxCell>
+        <mxCell id="legend_4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E8EAF6;strokeColor=#5C6BC0;fontSize=9;" value="任务/调度" vertex="1">
+          <mxGeometry height="20" width="70" x="1330" y="590" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
