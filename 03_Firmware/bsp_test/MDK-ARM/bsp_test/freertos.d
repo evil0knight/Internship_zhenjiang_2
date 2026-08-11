@@ -45,7 +45,5 @@ bsp_test\freertos.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
 bsp_test\freertos.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdio.h
 bsp_test\freertos.o: ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2/cmsis_os.h
 bsp_test\freertos.o: ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2/cmsis_os2.h
-bsp_test\freertos.o: ../Core/Inc/i2c.h
-bsp_test\freertos.o: ../../BSP/temp_dept/handler/inc/temp_dept_handler.h
-bsp_test\freertos.o: ../../BSP/temp_dept/driver/inc/MS5837_driver.h
-bsp_test\freertos.o: ../../BSP/temp_dept/driver/inc/MS5837_reg.h
+bsp_test\freertos.o: ../../01_App/app/app_init/user_init.h
+bsp_test\freertos.o: E:\ProgramFile\MDK\core\ARM\ARMCC\Bin\..\include\stdbool.h

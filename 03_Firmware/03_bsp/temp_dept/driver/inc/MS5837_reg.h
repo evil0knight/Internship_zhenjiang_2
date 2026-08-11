@@ -22,7 +22,7 @@
 #define OS
 #endif
 
-#define MS5837_DEBUG_MODE
+//#define MS5837_DEBUG_MODE
 #define HARDWARE_IIC
 
 #define MS5837_IIC_ADDRESS                 0x76U

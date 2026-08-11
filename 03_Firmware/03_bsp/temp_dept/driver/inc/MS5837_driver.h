@@ -49,7 +49,6 @@ typedef struct ms5837_iic_interface_t ms5837_iic_interface_t;
 struct ms5837_iic_interface_t
 {
     void *p_iic_handle;
-    void *p_iic_mutex_handle;
 
     ms5837_driver_status_t (*pf_iic_init)(
         ms5837_iic_interface_t * const iic_instance);
@@ -97,6 +96,10 @@ typedef struct ms5837_driver_t
     ms5837_driver_status_t (*pf_ms5837_get_temperature)(
                                         void * const instance,
                                         int32_t * const ms5837_temperature);
+    ms5837_driver_status_t (*pf_ms5837_get_temperature_depth)(
+                                        void * const instance,
+                                        int32_t * const ms5837_temperature,
+                                        int32_t * const ms5837_depth);
 } ms5837_driver_t;
 
 ms5837_driver_status_t ms5837_inst(

@@ -1,0 +1,43 @@
+
+
+
+Breakpoint=D:/work_place/zhenjiang_AUV/03_Firmware/03_middle_wares/pid_auv_control/pid_auv_control.c:741, State=BP_STATE_ON
+GraphedExpression="(((g_pid_auv_control_instance).pid).roll_rate).output", Color=#e56a6f, Show=0
+GraphedExpression="(((g_pid_auv_control_instance).pid).pitch_rate).output", Color=#35792b, Show=0
+GraphedExpression="(((g_pid_auv_control_instance).pid).yaw_rate).output", Color=#769dda, Show=0
+GraphedExpression="(((g_pid_auv_control_instance).pid).depth_acceleration).proportional_output", Color=#b14f0d, Show=0
+GraphedExpression="((g_pid_auv_control_instance).estimator).acceleration_mps2", Color=#b3c38e, Show=0
+OpenDocument="stm32f4xx_it.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/FangZhou_AUV_V1.0.0/Core/Src/stm32f4xx_it.c", Line=171
+OpenDocument="bsp_uart_driver.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/03_bsp/uart/driver/src/bsp_uart_driver.c", Line=277
+OpenDocument="tasks.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/FangZhou_AUV_V1.0.0/Middlewares/Third_Party/FreeRTOS/Source/tasks.c", Line=3418
+OpenDocument="pid_auv_control.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/03_middle_wares/pid_auv_control/pid_auv_control.c", Line=1223
+OpenDocument="service_control.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/01_Service/service/service_control/service_control.c", Line=342
+OpenDocument="main.c", FilePath="D:/work_place/zhenjiang_AUV/03_Firmware/FangZhou_AUV_V1.0.0/Core/Src/main.c", Line=65
+OpenToolbar="Debug", Floating=0, x=0, y=0
+OpenWindow="Disassembly", DockArea=RIGHT, x=0, y=0, w=980, h=253, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=0
+OpenWindow="Memory 1", DockArea=BOTTOM, x=3, y=0, w=214, h=646, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=0, EditorAddress=0x0
+OpenWindow="Watched Data 1", DockArea=RIGHT, x=0, y=1, w=980, h=521, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=0
+OpenWindow="Data Sampling", DockArea=BOTTOM, x=1, y=0, w=700, h=646, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=0, VisibleTab=0, UniformSampleSpacing=0
+OpenWindow="Timeline", DockArea=BOTTOM, x=2, y=0, w=1191, h=646, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=1, DataPaneShown=1, PowerPaneShown=0, CodePaneShown=0, PinCursor="Cursor Movable", TimePerDiv="500 ms / Div", TimeStampFormat="Time", DataGraphDrawAsPoints=0, DataGraphLegendShown=1, DataGraphUniformSampleSpacing=0, DataGraphLegendPosition="461;41", DataGraphShowNamesAtCursor=0, PowerGraphDrawAsPoints=0, PowerGraphLegendShown=0, PowerGraphAvgFilterTime=Off, PowerGraphAvgFilterLen=Off, PowerGraphUniformSampleSpacing=0, PowerGraphLegendPosition="971;-69", CodeGraphLegendShown=0, CodeGraphLegendPosition="987;0"
+OpenWindow="Console", DockArea=BOTTOM, x=0, y=0, w=452, h=646, FilterBarShown=0, TotalValueBarShown=0, ToolBarShown=0
+SmartViewPlugin="", Page="", Toolbar="Hidden", Window="SmartView 1"
+TableHeader="Data Sampling Table", SortCol="None", SortOrder="ASCENDING", VisibleCols=["Index";"Time";" (((g_pid_auv_control_instance).pid).roll_rate).output";" (((g_pid_auv_control_instance).pid).pitch_rate).output";" (((g_pid_auv_control_instance).pid).yaw_rate).output";" (((g_pid_auv_control_instance).pid).depth_acceleration).proportional_output";" ((g_pid_auv_control_instance).estimator).acceleration_mps2"], ColWidths=[100;100;100;100;100;100;100]
+TableHeader="Data Sampling Setup", SortCol="Expression", SortOrder="ASCENDING", VisibleCols=["Expression";"Type";"Value";"Min";"Max";"Average";"# Changes";"Min. Change";"Max. Change"], ColWidths=[478;100;100;124;114;154;110;126;126]
+TableHeader="Power Sampling", SortCol="None", SortOrder="ASCENDING", VisibleCols=["Index";"Time";"Ch 0"], ColWidths=[100;100;100]
+TableHeader="Watched Data 1", SortCol="Expression", SortOrder="ASCENDING", VisibleCols=["Expression";"Value";"Location";"Refresh"], ColWidths=[250;100;104;526]
+TableHeader="RegisterSelectionDialog", SortCol="None", SortOrder="ASCENDING", VisibleCols=[], ColWidths=[]
+TableHeader="TargetExceptionDialog", SortCol="Name", SortOrder="ASCENDING", VisibleCols=["Name";"Value";"Address";"Description"], ColWidths=[26;26;26;26]
+WatchedExpression="g_pid_auv_control_instance", Window=Watched Data 1
+WatchedExpression="TIM3->CCR1", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM3->CCR2", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM3->CCR3", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM3->CCR4", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM4->CCR1", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM4->CCR2", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM4->CCR3", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="TIM4->CCR4", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="g_auv_state", Window=Watched Data 1
+WatchedExpression="g_service_control_debug", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="g_jy901s_handler_debug", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="g_service_uart_debug", RefreshRate=2, Window=Watched Data 1
+WatchedExpression="DMA1_Stream2", RefreshRate=2, Window=Watched Data 1

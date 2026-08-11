@@ -41,6 +41,13 @@ typedef enum
     CORE_I2C_BUS_MAX
 } core_i2c_bus_t;
 
+typedef enum
+{
+    CORE_I2C_MEM_ADDRESS_8BIT = 1,
+    CORE_I2C_MEM_ADDRESS_16BIT = 2,
+    CORE_I2C_MEM_ADDRESS_RESERVED = 0x7FFFFFFF
+} core_i2c_mem_address_size_t;
+
 //******************************** Defines **********************************//
 
 //******************************** Declaring ********************************//
@@ -54,6 +61,16 @@ typedef enum
 void core_i2c_register_mutex(
     const core_i2c_bus_t bus,
     void * const p_mutex_handle);
+
+/**
+ * @brief Registers the DMA completion semaphore for one hardware I2C bus.
+ * @param[in] bus Target I2C bus.
+ * @param[in] p_semaphore_handle Pointer to the binary semaphore handle.
+ * @return None.
+ */
+void core_i2c_register_dma_semaphore(
+    const core_i2c_bus_t bus,
+    void * const p_semaphore_handle);
 
 /**
  * @brief Checks whether one hardware I2C bus is ready.
@@ -100,6 +117,24 @@ core_i2c_status_t core_i2c_read(
     uint8_t * const p_data,
     const uint16_t data_size,
     const uint32_t timeout_ms);
+
+core_i2c_status_t core_i2c_mem_write(
+    core_i2c_bus_t bus,
+    uint16_t device_address,
+    uint16_t register_address,
+    core_i2c_mem_address_size_t register_address_size,
+    const uint8_t *p_data,
+    uint16_t data_size,
+    uint32_t timeout_ms);
+
+core_i2c_status_t core_i2c_mem_read_dma(
+    core_i2c_bus_t bus,
+    uint16_t device_address,
+    uint16_t register_address,
+    core_i2c_mem_address_size_t register_address_size,
+    uint8_t *p_data,
+    uint16_t data_size,
+    uint32_t timeout_ms);
 
 //******************************** Declaring ********************************//
 

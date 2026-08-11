@@ -723,21 +723,15 @@ static ms5837_driver_status_t ms5837_get_temperature(
 }
 
 /**
- * @brief Reads the second-order compensated MS5837 water depth.
- *
- * Steps:
- *  1. Reads raw D1 pressure and D2 temperature ADC values at OSR8192.
- *  2. Applies first- and second-order temperature and pressure compensation.
- *  3. Converts gauge pressure to water depth in millimetres.
- *
- * @param[in]  ms5837_driver_instance : Pointer to the driver instance.
- * @param[out] ms5837_depth           : Pointer to the depth output in mm.
- *
- * @return ms5837_driver_status_t : Status of the function.
- *
+ * @brief Reads temperature and depth from one D1/D2 conversion pair.
+ * @param[in] ms5837_driver_instance Pointer to the driver instance.
+ * @param[out] ms5837_temperature Temperature in 0.01 degrees Celsius.
+ * @param[out] ms5837_depth Water depth in millimetres.
+ * @return MS5837 driver status.
  */
-static ms5837_driver_status_t ms5837_get_depth(
+static ms5837_driver_status_t ms5837_get_temperature_depth(
     ms5837_driver_t * const ms5837_driver_instance,
+    int32_t * const ms5837_temperature,
     int32_t * const ms5837_depth)
 {
     uint32_t raw_pressure = 0U;
@@ -753,6 +747,7 @@ static ms5837_driver_status_t ms5837_get_depth(
     ms5837_driver_status_t status = MS5837_DRIVER_OK;
 
     if ((NULL == ms5837_driver_instance) ||
+        (NULL == ms5837_temperature) ||
         (NULL == ms5837_depth))
     {
         return MS5837_DRIVER_ERROR_PARAMENTERS;
@@ -816,6 +811,8 @@ static ms5837_driver_status_t ms5837_get_depth(
     depth = (int32_t)((pressure_delta *
                        MS5837_DEPTH_NUMERATOR_SCALE) /
                       depth_denominator);
+
+    *ms5837_temperature = temperature;
     *ms5837_depth = depth;
 
 #ifdef MS5837_DEBUG_MODE
@@ -829,6 +826,32 @@ static ms5837_driver_status_t ms5837_get_depth(
 #endif
 
     return MS5837_DRIVER_OK;
+}
+
+/**
+ * @brief Reads the second-order compensated MS5837 water depth.
+ *
+ * Steps:
+ *  1. Reads raw D1 pressure and D2 temperature ADC values at OSR8192.
+ *  2. Applies first- and second-order temperature and pressure compensation.
+ *  3. Converts gauge pressure to water depth in millimetres.
+ *
+ * @param[in]  ms5837_driver_instance : Pointer to the driver instance.
+ * @param[out] ms5837_depth           : Pointer to the depth output in mm.
+ *
+ * @return ms5837_driver_status_t : Status of the function.
+ *
+ */
+static ms5837_driver_status_t ms5837_get_depth(
+    ms5837_driver_t * const ms5837_driver_instance,
+    int32_t * const ms5837_depth)
+{
+    int32_t temperature = 0;
+
+    return ms5837_get_temperature_depth(
+        ms5837_driver_instance,
+        &temperature,
+        ms5837_depth);
 }
 
 /**
@@ -883,6 +906,11 @@ ms5837_driver_status_t ms5837_inst(
         (ms5837_driver_status_t (*)(
             void * const,
             int32_t * const))ms5837_get_temperature;
+    ms5837_driver_instance->pf_ms5837_get_temperature_depth =
+        (ms5837_driver_status_t (*)(
+            void * const,
+            int32_t * const,
+            int32_t * const))ms5837_get_temperature_depth;
 
     status = ms5837_init(ms5837_driver_instance);
     if (MS5837_DRIVER_OK != status)

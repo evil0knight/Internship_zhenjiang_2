@@ -1,0 +1,977 @@
+"""PyQt5 gamepad ground station for the current AUV firmware."""
+
+from __future__ import annotations
+
+from collections import deque
+import math
+import socket
+import sys
+import threading
+import time
+
+import pygame
+from PyQt5.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen
+from PyQt5.QtWidgets import (
+    QApplication,
+    QAbstractItemView,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QSpinBox,
+    QStackedWidget,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+from serial.tools import list_ports
+
+from auv_protocol import (
+    FLAG_ARMED,
+    FLAG_ESTOP,
+    MESSAGE_TYPE_PARAMETER_RESPONSE,
+    PARAMETER_GET,
+    PARAMETER_SET,
+    PARAMETER_STATUS_NAMES,
+    PARAMETER_STATUS_OK,
+    PID_FIELD_NAMES,
+    PID_LOOP_NAMES,
+    ControlCommand,
+    FrameStreamDecoder,
+    PidConfig,
+    build_control_frame,
+    build_parameter_get_frame,
+    build_parameter_set_frame,
+    decode_parameter_response,
+)
+BG = "#F3F5F6"
+PANEL = "#FFFFFF"
+INK = "#182126"
+MUTED = "#607077"
+BORDER = "#CBD5D9"
+TEAL = "#087E8B"
+GREEN = "#147D64"
+RED = "#C0392B"
+
+PID_LOOP_DISPLAY_NAMES = (
+    "深度位置环",
+    "深度速度环",
+    "深度加速度环",
+    "横滚角度环 (Roll Angle)",
+    "横滚角速度环 (Roll Rate)",
+    "俯仰角度环 (Pitch Angle)",
+    "俯仰角速度环 (Pitch Rate)",
+    "偏航角度环",
+    "偏航角速度环",
+)
+PID_TABLE_HEADERS = (
+    "PID 环",
+    "KP",
+    "KI",
+    "KD",
+    "输出限幅",
+    "误差死区",
+    "改进功能",
+    "积分限幅",
+    "变速积分 A",
+    "全积分阈值 B",
+    "输出滤波 RC",
+    "微分滤波 RC",
+)
+PID_FIELD_DISPLAY_NAMES = PID_TABLE_HEADERS[1:]
+
+SEND_PERIOD_S = 0.040
+DEFAULT_SERIAL_PORT = "COM4"
+DEFAULT_HOST = "192.168.1.12"
+DEFAULT_PORT = 8887
+DEFAULT_BAUD = 460800
+
+
+class TcpTransport:
+    def __init__(self, host: str, port: int) -> None:
+        self._socket = socket.create_connection((host, port), timeout=3.0)
+        self._socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._socket.settimeout(0.1)
+
+    def send(self, data: bytes) -> None:
+        self._socket.sendall(data)
+
+    def receive(self, size: int = 512) -> bytes:
+        try:
+            data = self._socket.recv(size)
+        except socket.timeout:
+            return b""
+        if not data:
+            raise ConnectionError("TCP peer closed the connection")
+        return data
+
+    def close(self) -> None:
+        self._socket.close()
+
+
+class SerialTransport:
+    def __init__(self, port: str, baud: int) -> None:
+        import serial
+
+        self._serial = serial.Serial(
+            port=port,
+            baudrate=baud,
+            bytesize=8,
+            parity="N",
+            stopbits=1,
+            timeout=0.1,
+            write_timeout=0.2,
+        )
+
+    def send(self, data: bytes) -> None:
+        self._serial.write(data)
+
+    def receive(self, size: int = 512) -> bytes:
+        return self._serial.read(size)
+
+    def close(self) -> None:
+        self._serial.close()
+
+
+def scale_axis(value: float, inverted: bool, deadzone: float) -> int:
+    if inverted:
+        value = -value
+    if abs(value) <= deadzone:
+        return 0
+    normalized = (abs(value) - deadzone) / (1.0 - deadzone)
+    scaled = round(min(normalized, 1.0) * 1000.0)
+    return scaled if value > 0.0 else -scaled
+
+
+STYLE = f"""
+QMainWindow, QWidget#root {{ background: {BG}; color: {INK}; }}
+QWidget {{ font-family: "Microsoft YaHei UI"; font-size: 14px; }}
+QFrame#panel {{ background: {PANEL}; border: 1px solid {BORDER}; }}
+QLabel#title {{ font-size: 24px; font-weight: 700; }}
+QLabel#section {{ font-size: 16px; font-weight: 700; }}
+QLabel#muted {{ color: {MUTED}; }}
+QLabel#data {{ font-family: Consolas; font-size: 15px; }}
+QLabel#state {{ font-family: Consolas; font-size: 30px; font-weight: 700; }}
+QPushButton {{
+    min-height: 34px; padding: 0 14px; background: #FFFFFF;
+    border: 1px solid {BORDER}; border-radius: 4px;
+}}
+QPushButton:hover {{ background: #EDF2F3; }}
+QPushButton#connect, QPushButton#arm {{
+    color: white; background: {TEAL}; border-color: {TEAL};
+}}
+QPushButton#connect:hover, QPushButton#arm:hover {{ background: #096D78; }}
+QPushButton#estop {{ color: white; background: {RED}; border-color: {RED}; }}
+QPushButton#estop:hover {{ background: #9F3025; }}
+QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{
+    min-height: 32px; background: white; border: 1px solid {BORDER};
+    border-radius: 3px; padding: 0 7px;
+}}
+QRadioButton, QCheckBox {{ spacing: 6px; }}
+QTextEdit {{
+    background: #F7F9FA; border: 1px solid {BORDER};
+    font-family: Consolas; font-size: 12px;
+}}
+"""
+
+
+class AxisScope(QWidget):
+    """Two-axis vector instrument drawn at stable dimensions."""
+
+    def __init__(self, title: str, x_name: str, y_name: str, parent=None):
+        super().__init__(parent)
+        self.title = title
+        self.x_name = x_name
+        self.y_name = y_name
+        self.x_value = 0
+        self.y_value = 0
+        self.setMinimumSize(245, 225)
+
+    def set_values(self, x_value: int, y_value: int) -> None:
+        self.x_value = x_value
+        self.y_value = y_value
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QColor(INK))
+        painter.setFont(QFont("Microsoft YaHei UI", 11, QFont.Bold))
+        painter.drawText(8, 22, self.title)
+
+        center = QPointF(self.width() / 2.0, 112.0)
+        radius = min(76.0, (self.width() - 50.0) / 2.0)
+        painter.setPen(QPen(QColor(BORDER), 2))
+        painter.drawEllipse(center, radius, radius)
+        painter.setPen(QPen(QColor(BORDER), 1))
+        painter.drawLine(QPointF(center.x() - radius, center.y()),
+                         QPointF(center.x() + radius, center.y()))
+        painter.drawLine(QPointF(center.x(), center.y() - radius),
+                         QPointF(center.x(), center.y() + radius))
+
+        end = QPointF(
+            center.x() + radius * self.x_value / 1000.0,
+            center.y() - radius * self.y_value / 1000.0,
+        )
+        painter.setPen(QPen(QColor(TEAL), 4, Qt.SolidLine, Qt.RoundCap))
+        painter.drawLine(center, end)
+        painter.setBrush(QColor(TEAL))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(end, 6, 6)
+
+        painter.setPen(QColor(MUTED))
+        painter.setFont(QFont("Consolas", 9))
+        painter.drawText(int(center.x() + radius + 8), int(center.y() + 4),
+                         f"{self.x_name}+")
+        painter.drawText(int(center.x() - 10), int(center.y() - radius - 8),
+                         f"{self.y_name}+")
+        painter.setPen(QColor(INK))
+        painter.setFont(QFont("Consolas", 11))
+        value_text = (f"{self.x_name}={self.x_value:5}  "
+                      f"{self.y_name}={self.y_value:5}")
+        painter.drawText(self.rect().adjusted(0, 0, 0, -7),
+                         Qt.AlignHCenter | Qt.AlignBottom, value_text)
+
+
+class LinkSignals(QObject):
+    connected = pyqtSignal(object, object)
+    failed = pyqtSignal(str)
+    frame_received = pyqtSignal(object, object)
+    receive_failed = pyqtSignal(object, str)
+
+
+class AuvStationWindow(QMainWindow):
+    def __init__(self, smoke_test: bool = False):
+        super().__init__()
+        self.setWindowTitle("FangZhou AUV Control Station")
+        self.resize(1080, 760)
+        self.setMinimumSize(940, 680)
+        self.setStyleSheet(STYLE)
+
+        self.transport = None
+        self.connecting = False
+        self.sequence = 0
+        self.armed = False
+        self.estop = False
+        self.joystick = None
+        self.previous_buttons = {"start": False, "back": False,
+                                 "lb": False, "rb": False}
+        self.send_times = deque(maxlen=80)
+        self.parameter_requests = deque()
+        self.joystick_count = 0
+        self.next_joystick_poll = 0.0
+        self.axis_spins = {}
+        self.invert_checks = {}
+        self.link_signals = LinkSignals()
+        self.link_signals.connected.connect(self._connected)
+        self.link_signals.failed.connect(self._connect_failed)
+        self.link_signals.frame_received.connect(self._frame_received)
+        self.link_signals.receive_failed.connect(self._receive_failed)
+
+        self._build_ui()
+        pygame.init()
+        pygame.joystick.init()
+        self.refresh_serial_ports()
+        self.refresh_joysticks()
+
+        self.control_timer = QTimer(self)
+        self.control_timer.timeout.connect(self._control_tick)
+        self.control_timer.start(round(SEND_PERIOD_S * 1000))
+        self.parameter_timer = QTimer(self)
+        self.parameter_timer.timeout.connect(self._auto_query_pid)
+        self.parameter_timer.start(2000)
+        self.log("地面站已启动，默认保持锁定")
+        if smoke_test:
+            QTimer.singleShot(3000, self.close)
+
+    @staticmethod
+    def _panel() -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("panel")
+        return frame
+
+    @staticmethod
+    def _section(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("section")
+        return label
+
+    @staticmethod
+    def _muted(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("muted")
+        return label
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        page = QVBoxLayout(root)
+        page.setContentsMargins(20, 16, 20, 16)
+        page.setSpacing(12)
+
+        header = QHBoxLayout()
+        title = QLabel("FangZhou AUV 地面站")
+        title.setObjectName("title")
+        header.addWidget(title)
+        header.addStretch()
+        self.link_status = QLabel("链路断开")
+        self.gamepad_status = QLabel("手柄未连接")
+        self.rate_label = QLabel("TX 0 Hz")
+        for label in (self.link_status, self.gamepad_status, self.rate_label):
+            header.addWidget(label)
+        page.addLayout(header)
+
+        link_panel = self._panel()
+        link_layout = QHBoxLayout(link_panel)
+        link_layout.setContentsMargins(14, 10, 14, 10)
+        link_layout.addWidget(self._section("通信链路"))
+        self.serial_radio = QRadioButton("串口")
+        self.tcp_radio = QRadioButton("TCP")
+        self.serial_radio.setChecked(True)
+        self.link_mode_group = QButtonGroup(self)
+        self.link_mode_group.addButton(self.serial_radio, 0)
+        self.link_mode_group.addButton(self.tcp_radio, 1)
+        self.link_mode_group.buttonClicked.connect(self._show_link_page)
+        link_layout.addWidget(self.serial_radio)
+        link_layout.addWidget(self.tcp_radio)
+
+        self.link_stack = QStackedWidget()
+        serial_page = QWidget()
+        serial_layout = QHBoxLayout(serial_page)
+        serial_layout.setContentsMargins(0, 0, 0, 0)
+        self.serial_combo = QComboBox()
+        self.serial_combo.setMinimumWidth(130)
+        refresh_serial = QPushButton("刷新串口")
+        refresh_serial.clicked.connect(self.refresh_serial_ports)
+        self.baud_edit = QLineEdit(str(DEFAULT_BAUD))
+        self.baud_edit.setMaximumWidth(90)
+        serial_layout.addWidget(self.serial_combo)
+        serial_layout.addWidget(refresh_serial)
+        serial_layout.addWidget(self.baud_edit)
+        serial_layout.addStretch()
+
+        tcp_page = QWidget()
+        tcp_layout = QHBoxLayout(tcp_page)
+        tcp_layout.setContentsMargins(0, 0, 0, 0)
+        self.host_edit = QLineEdit(DEFAULT_HOST)
+        self.host_edit.setMinimumWidth(160)
+        self.port_edit = QLineEdit(str(DEFAULT_PORT))
+        self.port_edit.setMaximumWidth(80)
+        tcp_layout.addWidget(self.host_edit)
+        tcp_layout.addWidget(self.port_edit)
+        tcp_layout.addStretch()
+        self.link_stack.addWidget(serial_page)
+        self.link_stack.addWidget(tcp_page)
+        link_layout.addWidget(self.link_stack, 1)
+
+        self.connect_button = QPushButton("连接")
+        self.connect_button.setObjectName("connect")
+        self.connect_button.clicked.connect(self.toggle_connection)
+        link_layout.addWidget(self.connect_button)
+        page.addWidget(link_panel)
+
+        self.main_tabs = QTabWidget()
+        control_tab = QWidget()
+        control_tab_layout = QVBoxLayout(control_tab)
+        control_tab_layout.setContentsMargins(0, 8, 0, 0)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        instrument_panel = self._panel()
+        instrument_layout = QVBoxLayout(instrument_panel)
+        instrument_layout.setContentsMargins(14, 12, 14, 12)
+        instrument_layout.addWidget(self._section("摇杆输入"))
+        scopes = QHBoxLayout()
+        self.left_scope = AxisScope("左摇杆", "LX", "LY")
+        self.right_scope = AxisScope("右摇杆", "RX", "RY")
+        scopes.addWidget(self.left_scope, 1)
+        scopes.addWidget(self.right_scope, 1)
+        instrument_layout.addLayout(scopes, 1)
+
+        mapping = QHBoxLayout()
+        mapping.addWidget(self._muted("轴映射"))
+        defaults = {"lx": (0, False), "ly": (1, True),
+                    "rx": (2, False), "ry": (3, True)}
+        for name, (axis_id, inverted) in defaults.items():
+            mapping.addWidget(QLabel(name.upper()))
+            spin = QSpinBox()
+            spin.setRange(0, 9)
+            spin.setValue(axis_id)
+            spin.setMaximumWidth(52)
+            check = QCheckBox("反向")
+            check.setChecked(inverted)
+            self.axis_spins[name] = spin
+            self.invert_checks[name] = check
+            mapping.addWidget(spin)
+            mapping.addWidget(check)
+        mapping.addStretch()
+        instrument_layout.addLayout(mapping)
+        body.addWidget(instrument_panel, 3)
+
+        control_panel = self._panel()
+        control_layout = QVBoxLayout(control_panel)
+        control_layout.setContentsMargins(14, 12, 14, 12)
+        control_layout.addWidget(self._section("运行控制"))
+        self.state_label = QLabel("LOCKED")
+        self.state_label.setObjectName("state")
+        self.state_label.setAlignment(Qt.AlignCenter)
+        control_layout.addWidget(self.state_label)
+        actions = QGridLayout()
+        arm_button = QPushButton("解锁")
+        arm_button.setObjectName("arm")
+        arm_button.clicked.connect(self.arm)
+        disarm_button = QPushButton("锁定")
+        disarm_button.clicked.connect(self.disarm)
+        estop_button = QPushButton("急停")
+        estop_button.setObjectName("estop")
+        estop_button.clicked.connect(self.emergency_stop)
+        actions.addWidget(arm_button, 0, 0)
+        actions.addWidget(disarm_button, 0, 1)
+        actions.addWidget(estop_button, 0, 2)
+        control_layout.addLayout(actions)
+
+        gear_row = QHBoxLayout()
+        gear_row.addWidget(self._muted("挡位"))
+        gear_row.addStretch()
+        self.gear_group = QButtonGroup(self)
+        self.gear_buttons = []
+        for gear in range(3):
+            button = QRadioButton(str(gear))
+            self.gear_group.addButton(button, gear)
+            self.gear_buttons.append(button)
+            gear_row.addWidget(button)
+        self.gear_buttons[0].setChecked(True)
+        control_layout.addLayout(gear_row)
+
+        control_layout.addWidget(self._muted("手柄"))
+        joystick_row = QHBoxLayout()
+        self.joystick_combo = QComboBox()
+        self.joystick_combo.currentIndexChanged.connect(self.select_joystick)
+        joystick_row.addWidget(self.joystick_combo, 1)
+        joystick_refresh = QPushButton("刷新")
+        joystick_refresh.clicked.connect(self.refresh_joysticks)
+        joystick_row.addWidget(joystick_refresh)
+        control_layout.addLayout(joystick_row)
+
+        deadzone_row = QHBoxLayout()
+        deadzone_row.addWidget(self._muted("摇杆死区"))
+        self.deadzone_spin = QDoubleSpinBox()
+        self.deadzone_spin.setRange(0.0, 0.25)
+        self.deadzone_spin.setSingleStep(0.01)
+        self.deadzone_spin.setValue(0.08)
+        deadzone_row.addStretch()
+        deadzone_row.addWidget(self.deadzone_spin)
+        control_layout.addLayout(deadzone_row)
+        control_layout.addStretch()
+        control_layout.addWidget(self._muted(
+            "Start 解锁 / Back 锁定 / LB-RB 换挡"))
+        body.addWidget(control_panel, 2)
+        control_tab_layout.addLayout(body, 1)
+        self.main_tabs.addTab(control_tab, "运行控制")
+        self.main_tabs.addTab(self._build_pid_page(), "PID 参数")
+        page.addWidget(self.main_tabs, 1)
+
+        log_panel = self._panel()
+        log_layout = QVBoxLayout(log_panel)
+        log_layout.setContentsMargins(14, 10, 14, 10)
+        log_header = QHBoxLayout()
+        log_header.addWidget(self._section("通信日志"))
+        log_header.addStretch()
+        self.sequence_label = QLabel("SEQ 0")
+        self.sequence_label.setObjectName("data")
+        log_header.addWidget(self.sequence_label)
+        log_layout.addLayout(log_header)
+        self.log_text = QTextEdit()
+        self.log_text.setReadOnly(True)
+        self.log_text.setMaximumHeight(120)
+        log_layout.addWidget(self.log_text)
+        page.addWidget(log_panel)
+
+    def _build_pid_page(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 8, 0, 0)
+
+        actions = QHBoxLayout()
+        query_all = QPushButton("查询全部 9 环")
+        query_all.clicked.connect(self.query_all_pid)
+        query_selected = QPushButton("查询选中环")
+        query_selected.clicked.connect(self.query_selected_pid)
+        write_selected = QPushButton("写入选中环")
+        write_selected.setObjectName("connect")
+        write_selected.clicked.connect(self.write_selected_pid)
+        self.pid_auto_refresh = QCheckBox("自动刷新")
+        self.pid_auto_refresh.setChecked(False)
+        actions.addWidget(query_all)
+        actions.addWidget(query_selected)
+        actions.addWidget(write_selected)
+        actions.addStretch()
+        actions.addWidget(self.pid_auto_refresh)
+        layout.addLayout(actions)
+
+        headers = PID_TABLE_HEADERS
+        self.pid_table = QTableWidget(len(PID_LOOP_NAMES), len(headers))
+        self.pid_table.setHorizontalHeaderLabels(headers)
+        self.pid_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.pid_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.pid_table.setAlternatingRowColors(True)
+        self.pid_table.verticalHeader().setVisible(False)
+        for row, loop_name in enumerate(PID_LOOP_DISPLAY_NAMES):
+            loop_item = QTableWidgetItem(loop_name)
+            loop_item.setFlags(loop_item.flags() & ~Qt.ItemIsEditable)
+            self.pid_table.setItem(row, 0, loop_item)
+            for column in range(1, len(headers)):
+                self.pid_table.setItem(row, column, QTableWidgetItem(""))
+        self.pid_table.selectRow(0)
+        layout.addWidget(self.pid_table, 1)
+
+        self.pid_status = self._muted("尚未读取控制器参数")
+        layout.addWidget(self.pid_status)
+        QTimer.singleShot(0, self._resize_pid_table)
+        return widget
+
+    def _resize_pid_table(self) -> None:
+        if not hasattr(self, "pid_table"):
+            return
+
+        scale = min(self.width() / 1080.0, self.height() / 760.0)
+        font_size = max(14, min(20, round(14 * scale)))
+        self._pid_table_font_size = font_size
+        self.pid_table.setStyleSheet(
+            "QTableWidget { font-size: %dpx; }"
+            "QHeaderView::section { font-size: %dpx; font-weight: 600; }"
+            % (font_size, font_size))
+
+        header = self.pid_table.horizontalHeader()
+        header.setMinimumHeight(max(34, round(36 * scale)))
+
+        viewport_width = max(0, self.pid_table.viewport().width())
+        unit_width = max(105, viewport_width // 13)
+        self.pid_table.setColumnWidth(0, max(220, unit_width * 2))
+        for column in range(1, self.pid_table.columnCount()):
+            self.pid_table.setColumnWidth(column, unit_width)
+
+        viewport_height = max(0, self.pid_table.viewport().height())
+        row_height = max(34, min(62, viewport_height // len(PID_LOOP_NAMES)))
+        for row in range(self.pid_table.rowCount()):
+            self.pid_table.setRowHeight(row, row_height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._resize_pid_table)
+
+    def log(self, message: str) -> None:
+        self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {message}")
+
+    def query_all_pid(self) -> None:
+        if not self._parameter_link_ready():
+            return
+        self.parameter_requests.clear()
+        self.parameter_requests.extend((PARAMETER_GET, loop, None)
+                                       for loop in range(len(PID_LOOP_NAMES)))
+        self.pid_status.setText("正在查询 9 个 PID 环...")
+
+    def query_selected_pid(self) -> None:
+        if not self._parameter_link_ready():
+            return
+        row = self.pid_table.currentRow()
+        if row < 0:
+            self.log("请先选择一个 PID 环")
+            return
+        self.parameter_requests.append((PARAMETER_GET, row, None))
+        self.pid_status.setText(
+            f"正在查询 {PID_LOOP_DISPLAY_NAMES[row]}...")
+
+    def write_selected_pid(self) -> None:
+        if not self._parameter_link_ready():
+            return
+        if self.armed:
+            self.log("拒绝写入 PID：请先锁定控制器")
+            return
+        row = self.pid_table.currentRow()
+        if row < 0:
+            self.log("请先选择一个 PID 环")
+            return
+        try:
+            config = self._pid_config_from_row(row)
+        except ValueError as exc:
+            QMessageBox.warning(self, "PID 参数", str(exc))
+            return
+        self.parameter_requests.append((PARAMETER_SET, row, config))
+        self.pid_status.setText(
+            f"正在写入 {PID_LOOP_DISPLAY_NAMES[row]}...")
+
+    def _parameter_link_ready(self) -> bool:
+        if self.transport is None:
+            self.log("参数操作失败：通信链路未连接")
+            return False
+        return True
+
+    def _pid_config_from_row(self, row: int) -> PidConfig:
+        values = []
+        for index, field_name in enumerate(PID_FIELD_NAMES):
+            field_display_name = PID_FIELD_DISPLAY_NAMES[index]
+            item = self.pid_table.item(row, index + 1)
+            text = item.text().strip() if item is not None else ""
+            if not text:
+                raise ValueError(
+                    f"{PID_LOOP_DISPLAY_NAMES[row]} 的 "
+                    f"{field_display_name} 尚未填写")
+            try:
+                value = int(text, 0) if field_name == "improvements" \
+                    else float(text)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{field_display_name} 的数值格式无效") from exc
+            if field_name != "improvements" and not math.isfinite(value):
+                raise ValueError(f"{field_display_name} 必须是有限数值")
+            values.append(value)
+        return PidConfig(*values)
+
+    def _update_pid_row(self, loop: int, config: PidConfig) -> None:
+        for index, field_name in enumerate(PID_FIELD_NAMES):
+            value = getattr(config, field_name)
+            text = f"0x{value:X}" if field_name == "improvements" \
+                else f"{value:.7g}"
+            self.pid_table.item(loop, index + 1).setText(text)
+
+    def _auto_query_pid(self) -> None:
+        if (self.pid_auto_refresh.isChecked() and
+                self.transport is not None and
+                not self.parameter_requests):
+            self.parameter_requests.extend(
+                (PARAMETER_GET, loop, None)
+                for loop in range(len(PID_LOOP_NAMES)))
+
+    def _send_next_parameter_request(self) -> None:
+        if self.transport is None or not self.parameter_requests:
+            return
+        operation, loop, config = self.parameter_requests.popleft()
+        if operation == PARAMETER_GET:
+            frame = build_parameter_get_frame(loop, self.sequence)
+        else:
+            frame = build_parameter_set_frame(loop, config, self.sequence)
+        self.transport.send(frame)
+        self.sequence = (self.sequence + 1) & 0xFFFF
+
+    def _receive_worker(self, transport) -> None:
+        decoder = FrameStreamDecoder()
+        try:
+            while self.transport is transport:
+                data = transport.receive()
+                if not data:
+                    continue
+                for frame in decoder.feed(data):
+                    self.link_signals.frame_received.emit(transport, frame)
+        except Exception as exc:
+            if self.transport is transport:
+                self.link_signals.receive_failed.emit(transport, str(exc))
+
+    def _frame_received(self, transport, frame) -> None:
+        if self.transport is not transport:
+            return
+        if frame.message_type != MESSAGE_TYPE_PARAMETER_RESPONSE:
+            return
+        try:
+            response = decode_parameter_response(frame)
+        except ValueError as exc:
+            self.log(f"参数应答无效：{exc}")
+            return
+        loop_name = (PID_LOOP_DISPLAY_NAMES[response.loop]
+                     if 0 <= response.loop < len(PID_LOOP_NAMES)
+                     else f"LOOP {response.loop}")
+        if response.status != PARAMETER_STATUS_OK:
+            reason = PARAMETER_STATUS_NAMES.get(
+                response.status, f"未知状态 {response.status}")
+            self.pid_status.setText(f"{loop_name} 操作失败：{reason}")
+            self.log(f"PID {loop_name} 操作失败：{reason}")
+            return
+        self._update_pid_row(response.loop, response.config)
+        action = "写入并回读" if response.operation == PARAMETER_SET else "读取"
+        self.pid_status.setText(f"{loop_name} {action}成功")
+
+    def _receive_failed(self, transport, error: str) -> None:
+        if self.transport is transport:
+            self.log(f"接收失败：{error}")
+            self.disconnect()
+
+    def _show_link_page(self) -> None:
+        self.link_stack.setCurrentIndex(0 if self.serial_radio.isChecked() else 1)
+
+    def refresh_serial_ports(self) -> None:
+        selected = self.serial_combo.currentText()
+        ports = [item.device for item in list_ports.comports()]
+        self.serial_combo.blockSignals(True)
+        self.serial_combo.clear()
+        self.serial_combo.addItems(ports)
+        if selected in ports:
+            self.serial_combo.setCurrentText(selected)
+        elif DEFAULT_SERIAL_PORT in ports:
+            self.serial_combo.setCurrentText(DEFAULT_SERIAL_PORT)
+        self.serial_combo.blockSignals(False)
+
+    def refresh_joysticks(self) -> None:
+        if self.joystick is not None:
+            self.joystick.quit()
+            self.joystick = None
+        pygame.joystick.quit()
+        pygame.joystick.init()
+        self.joystick_combo.blockSignals(True)
+        self.joystick_combo.clear()
+        for index in range(pygame.joystick.get_count()):
+            item = pygame.joystick.Joystick(index)
+            self.joystick_combo.addItem(f"{index}: {item.get_name()}", index)
+        self.joystick_count = pygame.joystick.get_count()
+        self.joystick_combo.blockSignals(False)
+        if self.joystick_combo.count():
+            self.joystick_combo.setCurrentIndex(0)
+            self.select_joystick()
+        else:
+            self.gamepad_status.setText("手柄未连接")
+            self.log("未检测到 USB 手柄")
+
+    def select_joystick(self) -> None:
+        if self.joystick_combo.currentIndex() < 0:
+            return
+        try:
+            index = self.joystick_combo.currentData()
+            self.joystick = pygame.joystick.Joystick(index)
+            self.joystick.init()
+            self.gamepad_status.setText("手柄已连接")
+            self.log(f"手柄：{self.joystick.get_name()}")
+        except pygame.error as exc:
+            self.joystick = None
+            self.gamepad_status.setText("手柄异常")
+            self.log(f"手柄打开失败：{exc}")
+
+    def toggle_connection(self) -> None:
+        self.disconnect() if self.transport is not None else self.connect()
+
+    def connect(self) -> None:
+        if self.connecting:
+            return
+        try:
+            if self.serial_radio.isChecked():
+                port = self.serial_combo.currentText().strip()
+                if not port:
+                    raise ValueError("没有可用串口")
+                settings = ("serial", port, int(self.baud_edit.text()))
+            else:
+                host = self.host_edit.text().strip()
+                port = int(self.port_edit.text())
+                if not host or not 1 <= port <= 65535:
+                    raise ValueError("TCP 地址或端口无效")
+                settings = ("tcp", host, port)
+        except ValueError as exc:
+            QMessageBox.warning(self, "连接配置", str(exc))
+            return
+        self.connecting = True
+        self.connect_button.setText("连接中...")
+        self.connect_button.setEnabled(False)
+        self.link_status.setText("正在连接")
+
+        def worker() -> None:
+            try:
+                transport = (SerialTransport(settings[1], settings[2])
+                             if settings[0] == "serial"
+                             else TcpTransport(settings[1], settings[2]))
+                self.link_signals.connected.emit(transport, settings)
+            except Exception as exc:
+                self.link_signals.failed.emit(str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _connected(self, transport, settings) -> None:
+        self.transport = transport
+        self.connecting = False
+        self.connect_button.setText("断开")
+        self.connect_button.setEnabled(True)
+        self.link_status.setText("链路已连接")
+        self.link_status.setStyleSheet(f"color: {GREEN};")
+        separator = " @ " if settings[0] == "serial" else ":"
+        self.log(f"通信已连接：{settings[1]}{separator}{settings[2]}")
+        threading.Thread(
+            target=self._receive_worker,
+            args=(transport,),
+            daemon=True,
+        ).start()
+        self.query_all_pid()
+
+    def _connect_failed(self, error: str) -> None:
+        self.connecting = False
+        self.connect_button.setText("连接")
+        self.connect_button.setEnabled(True)
+        self.link_status.setText("连接失败")
+        self.link_status.setStyleSheet(f"color: {RED};")
+        self.log(f"连接失败：{error}")
+        QMessageBox.critical(self, "连接失败", error)
+
+    def disconnect(self) -> None:
+        transport = self.transport
+        self.transport = None
+        self.parameter_requests.clear()
+        self.armed = False
+        self.estop = False
+        if transport is not None:
+            try:
+                for offset in range(3):
+                    frame = build_control_frame(
+                        ControlCommand(), (self.sequence + offset) & 0xFFFF)
+                    transport.send(frame)
+            except Exception as exc:
+                self.log(f"最终锁定帧发送失败：{exc}")
+            finally:
+                transport.close()
+            self.log("通信已断开，控制状态已锁定")
+        self.connect_button.setText("连接")
+        self.connect_button.setEnabled(True)
+        self.link_status.setText("链路断开")
+        self.link_status.setStyleSheet("")
+        self._update_state()
+
+    def arm(self) -> None:
+        if self.transport is None:
+            self.log("拒绝解锁：通信链路未连接")
+            return
+        if self.joystick is None:
+            self.log("拒绝解锁：未检测到手柄")
+            return
+        self.estop = False
+        self.armed = True
+        self._update_state()
+        self.log("控制已解锁")
+
+    def disarm(self) -> None:
+        self.armed = False
+        self.estop = False
+        self._update_state()
+        self.log("控制已锁定")
+
+    def emergency_stop(self) -> None:
+        self.armed = False
+        self.estop = True
+        self._update_state()
+        self.log("急停已触发；重新解锁可清除急停")
+
+    def _update_state(self) -> None:
+        if self.estop:
+            text, color = "ESTOP", RED
+        elif self.armed:
+            text, color = "ARMED", GREEN
+        else:
+            text, color = "LOCKED", INK
+        self.state_label.setText(text)
+        self.state_label.setStyleSheet(f"color: {color};")
+
+    def _gear(self) -> int:
+        checked = self.gear_group.checkedId()
+        return checked if 0 <= checked <= 2 else 0
+
+    def _read_axes(self) -> tuple[int, int, int, int]:
+        if self.joystick is None:
+            return 0, 0, 0, 0
+        values = []
+        for name in ("lx", "ly", "rx", "ry"):
+            axis_id = self.axis_spins[name].value()
+            raw = (self.joystick.get_axis(axis_id)
+                   if axis_id < self.joystick.get_numaxes() else 0.0)
+            values.append(scale_axis(raw, self.invert_checks[name].isChecked(),
+                                     self.deadzone_spin.value()))
+        return tuple(values)
+
+    def _read_buttons(self) -> None:
+        if self.joystick is None:
+            return
+        count = self.joystick.get_numbuttons()
+        current = {
+            "start": count > 7 and bool(self.joystick.get_button(7)),
+            "back": count > 6 and bool(self.joystick.get_button(6)),
+            "lb": count > 4 and bool(self.joystick.get_button(4)),
+            "rb": count > 5 and bool(self.joystick.get_button(5)),
+        }
+        if current["start"] and not self.previous_buttons["start"]:
+            self.arm()
+        if current["back"] and not self.previous_buttons["back"]:
+            self.disarm()
+        if current["lb"] and not self.previous_buttons["lb"]:
+            self.gear_buttons[max(0, self._gear() - 1)].setChecked(True)
+        if current["rb"] and not self.previous_buttons["rb"]:
+            self.gear_buttons[min(2, self._gear() + 1)].setChecked(True)
+        self.previous_buttons = current
+
+    def _control_tick(self) -> None:
+        try:
+            pygame.event.pump()
+            now = time.monotonic()
+            if now >= self.next_joystick_poll:
+                current_count = pygame.joystick.get_count()
+                self.next_joystick_poll = now + 1.0
+            else:
+                current_count = self.joystick_count
+            if current_count != self.joystick_count:
+                self.armed = False
+                self._update_state()
+                self.refresh_joysticks()
+            self._read_buttons()
+            lx, ly, rx, ry = self._read_axes()
+        except pygame.error as exc:
+            self.joystick = None
+            self.armed = False
+            self.gamepad_status.setText("手柄断开")
+            self.log(f"手柄断开：{exc}")
+            lx = ly = rx = ry = 0
+        self.left_scope.set_values(lx, ly)
+        self.right_scope.set_values(rx, ry)
+
+        if self.transport is not None:
+            flags = (FLAG_ARMED if self.armed else 0) | \
+                (FLAG_ESTOP if self.estop else 0)
+            command = ControlCommand(lx=lx, ly=ly, rx=rx, ry=ry,
+                                     flags=flags, gear=self._gear())
+            try:
+                self.transport.send(build_control_frame(command, self.sequence))
+                self.sequence = (self.sequence + 1) & 0xFFFF
+                self._send_next_parameter_request()
+                self.send_times.append(time.monotonic())
+            except Exception as exc:
+                self.log(f"发送失败：{exc}")
+                self.disconnect()
+        now = time.monotonic()
+        while self.send_times and now - self.send_times[0] > 1.0:
+            self.send_times.popleft()
+        self.rate_label.setText(f"TX {len(self.send_times)} Hz")
+        self.sequence_label.setText(f"SEQ {self.sequence}")
+
+    def closeEvent(self, event) -> None:
+        self.control_timer.stop()
+        self.parameter_timer.stop()
+        self.disconnect()
+        if self.joystick is not None:
+            self.joystick.quit()
+        pygame.quit()
+        event.accept()
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    window = AuvStationWindow(smoke_test="--smoke-test" in sys.argv)
+    window.show()
+    return app.exec_()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

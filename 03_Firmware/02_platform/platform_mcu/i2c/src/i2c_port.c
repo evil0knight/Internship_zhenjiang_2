@@ -26,12 +26,31 @@
 
 //******************************** Includes *********************************//
 
+//******************************** Defines **********************************//
+
+#define CORE_I2C_ABORT_TIMEOUT_MS          5U
+
+typedef enum
+{
+    CORE_I2C_DMA_IDLE = 0,
+    CORE_I2C_DMA_ACTIVE,
+    CORE_I2C_DMA_COMPLETE,
+    CORE_I2C_DMA_ERROR,
+    CORE_I2C_DMA_ABORTING,
+    CORE_I2C_DMA_ABORTED
+} core_i2c_dma_state_t;
+
+//******************************** Defines **********************************//
+
 //******************************** Variables ********************************//
 
 typedef struct
 {
     I2C_HandleTypeDef *p_i2c_handle;
     void *p_mutex_handle;
+    void *p_dma_semaphore_handle;
+    volatile core_i2c_dma_state_t dma_state;
+    uint16_t dma_device_address;
 } core_i2c_port_t;
 
 static core_i2c_port_t g_i2c_port[CORE_I2C_BUS_MAX] =
@@ -39,7 +58,10 @@ static core_i2c_port_t g_i2c_port[CORE_I2C_BUS_MAX] =
     [CORE_I2C_BUS_1] =
     {
         .p_i2c_handle = &hi2c1,
-        .p_mutex_handle = NULL
+        .p_mutex_handle = NULL,
+        .p_dma_semaphore_handle = NULL,
+        .dma_state = CORE_I2C_DMA_IDLE,
+        .dma_device_address = 0U
     }
 };
 
@@ -144,6 +166,104 @@ static core_i2c_status_t core_i2c_convert_hal_status(
 }
 
 /**
+ * @brief Converts a platform address-size value to the HAL format.
+ *
+ * @param[in] address_size : Platform register-address size.
+ *
+ * @return uint16_t : STM32 HAL register-address size.
+ *
+ */
+static uint16_t core_i2c_convert_mem_address_size(
+    const core_i2c_mem_address_size_t address_size)
+{
+    return (CORE_I2C_MEM_ADDRESS_16BIT == address_size)
+        ? I2C_MEMADD_SIZE_16BIT
+        : I2C_MEMADD_SIZE_8BIT;
+}
+
+/**
+ * @brief Removes stale completion tokens from one DMA semaphore.
+ *
+ * @param[in] p_port : Pointer to the selected I2C port state.
+ *
+ * @return None.
+ *
+ */
+static void core_i2c_drain_dma_semaphore(core_i2c_port_t * const p_port)
+{
+    osSemaphoreId_t semaphore_handle = NULL;
+
+    if ((NULL == p_port) || (NULL == p_port->p_dma_semaphore_handle))
+    {
+        return;
+    }
+
+    semaphore_handle = (osSemaphoreId_t)p_port->p_dma_semaphore_handle;
+    while (osOK == osSemaphoreAcquire(semaphore_handle, 0U))
+    {
+    }
+}
+
+/**
+ * @brief Aborts and recovers one timed-out I2C DMA receive operation.
+ *
+ * Steps:
+ *  1. Requests an interrupt-driven I2C transfer abort.
+ *  2. Waits briefly for the abort-complete callback.
+ *  3. Falls back to DMA abort and I2C reinitialization when required.
+ *
+ * @param[in] p_port : Pointer to the timed-out I2C port state.
+ *
+ * @return core_i2c_status_t : Timeout or recovery failure status.
+ *
+ */
+static core_i2c_status_t core_i2c_recover_dma_timeout(
+    core_i2c_port_t * const p_port)
+{
+    osSemaphoreId_t semaphore_handle = NULL;
+
+    if ((NULL == p_port) ||
+        (NULL == p_port->p_i2c_handle) ||
+        (NULL == p_port->p_dma_semaphore_handle))
+    {
+        return CORE_I2C_ERROR_PARAMETERS;
+    }
+
+    semaphore_handle = (osSemaphoreId_t)p_port->p_dma_semaphore_handle;
+    p_port->dma_state = CORE_I2C_DMA_ABORTING;
+
+    if (HAL_OK == HAL_I2C_Master_Abort_IT(
+        p_port->p_i2c_handle,
+        p_port->dma_device_address))
+    {
+        if ((osOK == osSemaphoreAcquire(
+            semaphore_handle,
+            core_i2c_timeout_to_ticks(CORE_I2C_ABORT_TIMEOUT_MS))) &&
+            (CORE_I2C_DMA_ABORTED == p_port->dma_state))
+        {
+            p_port->dma_state = CORE_I2C_DMA_IDLE;
+            return CORE_I2C_ERROR_TIMEOUT;
+        }
+    }
+
+    if (NULL != p_port->p_i2c_handle->hdmarx)
+    {
+        (void)HAL_DMA_Abort(p_port->p_i2c_handle->hdmarx);
+    }
+
+    (void)HAL_I2C_DeInit(p_port->p_i2c_handle);
+    if (HAL_OK != HAL_I2C_Init(p_port->p_i2c_handle))
+    {
+        p_port->dma_state = CORE_I2C_DMA_IDLE;
+        return CORE_I2C_ERROR_RESOURCE;
+    }
+
+    core_i2c_drain_dma_semaphore(p_port);
+    p_port->dma_state = CORE_I2C_DMA_IDLE;
+    return CORE_I2C_ERROR_TIMEOUT;
+}
+
+/**
  * @brief Registers the mutex used to protect one hardware I2C bus.
  * @param[in] bus Target I2C bus.
  * @param[in] p_mutex_handle Pointer to the OS mutex handle.
@@ -156,6 +276,26 @@ void core_i2c_register_mutex(
     if (CORE_I2C_BUS_MAX > bus)
     {
         g_i2c_port[bus].p_mutex_handle = p_mutex_handle;
+    }
+}
+
+/**
+ * @brief Registers the completion semaphore for one I2C DMA bus.
+ *
+ * @param[in] bus                : Target I2C bus.
+ * @param[in] p_semaphore_handle : Pointer to the OS semaphore handle.
+ *
+ * @return None.
+ *
+ */
+void core_i2c_register_dma_semaphore(
+    const core_i2c_bus_t bus,
+    void * const p_semaphore_handle)
+{
+    if (CORE_I2C_BUS_MAX > bus)
+    {
+        g_i2c_port[bus].p_dma_semaphore_handle = p_semaphore_handle;
+        g_i2c_port[bus].dma_state = CORE_I2C_DMA_IDLE;
     }
 }
 
@@ -282,6 +422,245 @@ core_i2c_status_t core_i2c_read(
     }
 
     return core_i2c_convert_hal_status(hal_status);
+}
+
+/**
+ * @brief Writes registers through one mutex-protected hardware I2C bus.
+ *
+ * @param[in] bus                   : Target I2C bus.
+ * @param[in] device_address        : HAL-formatted device address.
+ * @param[in] register_address      : Target register address.
+ * @param[in] register_address_size : Register-address width.
+ * @param[in] p_data                : Pointer to transmitted data.
+ * @param[in] data_size             : Number of bytes to transmit.
+ * @param[in] timeout_ms            : Operation timeout in milliseconds.
+ *
+ * @return core_i2c_status_t : Status of the register write.
+ *
+ */
+core_i2c_status_t core_i2c_mem_write(
+    const core_i2c_bus_t bus,
+    const uint16_t device_address,
+    const uint16_t register_address,
+    const core_i2c_mem_address_size_t register_address_size,
+    const uint8_t * const p_data,
+    const uint16_t data_size,
+    const uint32_t timeout_ms)
+{
+    HAL_StatusTypeDef hal_status = HAL_ERROR;
+    core_i2c_status_t status = CORE_I2C_OK;
+
+    if ((CORE_I2C_BUS_MAX <= bus) ||
+        (NULL == g_i2c_port[bus].p_i2c_handle) ||
+        (NULL == p_data) ||
+        (0U == data_size) ||
+        ((CORE_I2C_MEM_ADDRESS_8BIT != register_address_size) &&
+         (CORE_I2C_MEM_ADDRESS_16BIT != register_address_size)))
+    {
+        return CORE_I2C_ERROR_PARAMETERS;
+    }
+
+    status = core_i2c_take_mutex(bus, timeout_ms);
+    if (CORE_I2C_OK != status)
+    {
+        return status;
+    }
+
+    hal_status = HAL_I2C_Mem_Write(
+        g_i2c_port[bus].p_i2c_handle,
+        device_address,
+        register_address,
+        core_i2c_convert_mem_address_size(register_address_size),
+        (uint8_t *)p_data,
+        data_size,
+        timeout_ms);
+
+    status = core_i2c_give_mutex(bus);
+    if (CORE_I2C_OK != status)
+    {
+        return status;
+    }
+
+    return core_i2c_convert_hal_status(hal_status);
+}
+
+/**
+ * @brief Reads registers with DMA through a protected hardware I2C bus.
+ *
+ * Steps:
+ *  1. Acquires the bus mutex and starts the DMA register read.
+ *  2. Waits for a completion or error callback through a semaphore.
+ *  3. Recovers timed-out DMA transfers and releases the bus mutex.
+ *
+ * @param[in]  bus                   : Target I2C bus.
+ * @param[in]  device_address        : HAL-formatted device address.
+ * @param[in]  register_address      : First register address to read.
+ * @param[in]  register_address_size : Register-address width.
+ * @param[out] p_data                : Destination for received data.
+ * @param[in]  data_size             : Number of bytes to receive.
+ * @param[in]  timeout_ms            : Operation timeout in milliseconds.
+ *
+ * @return core_i2c_status_t : Status of the DMA register read.
+ *
+ */
+core_i2c_status_t core_i2c_mem_read_dma(
+    const core_i2c_bus_t bus,
+    const uint16_t device_address,
+    const uint16_t register_address,
+    const core_i2c_mem_address_size_t register_address_size,
+    uint8_t * const p_data,
+    const uint16_t data_size,
+    const uint32_t timeout_ms)
+{
+    core_i2c_port_t *p_port = NULL;
+    osSemaphoreId_t semaphore_handle = NULL;
+    core_i2c_status_t status = CORE_I2C_OK;
+
+    if ((CORE_I2C_BUS_MAX <= bus) ||
+        (NULL == p_data) ||
+        (0U == data_size) ||
+        ((CORE_I2C_MEM_ADDRESS_8BIT != register_address_size) &&
+         (CORE_I2C_MEM_ADDRESS_16BIT != register_address_size)))
+    {
+        return CORE_I2C_ERROR_PARAMETERS;
+    }
+
+    p_port = &g_i2c_port[bus];
+    if ((NULL == p_port->p_i2c_handle) ||
+        (NULL == p_port->p_dma_semaphore_handle))
+    {
+        return CORE_I2C_ERROR_PARAMETERS;
+    }
+
+    status = core_i2c_take_mutex(bus, timeout_ms);
+    if (CORE_I2C_OK != status)
+    {
+        return status;
+    }
+
+    core_i2c_drain_dma_semaphore(p_port);
+    p_port->dma_device_address = device_address;
+    p_port->dma_state = CORE_I2C_DMA_ACTIVE;
+
+    if (HAL_OK != HAL_I2C_Mem_Read_DMA(
+        p_port->p_i2c_handle,
+        device_address,
+        register_address,
+        core_i2c_convert_mem_address_size(register_address_size),
+        p_data,
+        data_size))
+    {
+        p_port->dma_state = CORE_I2C_DMA_IDLE;
+        (void)core_i2c_give_mutex(bus);
+        return CORE_I2C_ERROR_RESOURCE;
+    }
+
+    semaphore_handle = (osSemaphoreId_t)p_port->p_dma_semaphore_handle;
+    if (osOK != osSemaphoreAcquire(
+        semaphore_handle,
+        core_i2c_timeout_to_ticks(timeout_ms)))
+    {
+        status = core_i2c_recover_dma_timeout(p_port);
+    }
+    else
+    {
+        status = (CORE_I2C_DMA_COMPLETE == p_port->dma_state)
+            ? CORE_I2C_OK
+            : CORE_I2C_ERROR_RESOURCE;
+        p_port->dma_state = CORE_I2C_DMA_IDLE;
+    }
+
+    if (CORE_I2C_OK != core_i2c_give_mutex(bus))
+    {
+        return CORE_I2C_ERROR_RESOURCE;
+    }
+
+    return status;
+}
+
+/**
+ * @brief Completes an active platform I2C DMA receive operation.
+ *
+ * @param[in] p_i2c_handle : HAL I2C handle that completed reception.
+ *
+ * @return None.
+ *
+ * @note This HAL callback runs in interrupt context.
+ *
+ */
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *p_i2c_handle)
+{
+    uint32_t index = 0U;
+
+    for (index = 0U; index < CORE_I2C_BUS_MAX; index++)
+    {
+        if ((p_i2c_handle == g_i2c_port[index].p_i2c_handle) &&
+            (CORE_I2C_DMA_ACTIVE == g_i2c_port[index].dma_state) &&
+            (NULL != g_i2c_port[index].p_dma_semaphore_handle))
+        {
+            g_i2c_port[index].dma_state = CORE_I2C_DMA_COMPLETE;
+            (void)osSemaphoreRelease(
+                (osSemaphoreId_t)g_i2c_port[index].p_dma_semaphore_handle);
+            break;
+        }
+    }
+}
+
+/**
+ * @brief Reports an I2C DMA error to the waiting platform operation.
+ *
+ * @param[in] p_i2c_handle : HAL I2C handle that reported an error.
+ *
+ * @return None.
+ *
+ * @note This HAL callback runs in interrupt context.
+ *
+ */
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *p_i2c_handle)
+{
+    uint32_t index = 0U;
+
+    for (index = 0U; index < CORE_I2C_BUS_MAX; index++)
+    {
+        if ((p_i2c_handle == g_i2c_port[index].p_i2c_handle) &&
+            ((CORE_I2C_DMA_ACTIVE == g_i2c_port[index].dma_state) ||
+             (CORE_I2C_DMA_ABORTING == g_i2c_port[index].dma_state)) &&
+            (NULL != g_i2c_port[index].p_dma_semaphore_handle))
+        {
+            g_i2c_port[index].dma_state = CORE_I2C_DMA_ERROR;
+            (void)osSemaphoreRelease(
+                (osSemaphoreId_t)g_i2c_port[index].p_dma_semaphore_handle);
+            break;
+        }
+    }
+}
+
+/**
+ * @brief Reports completion of an interrupt-driven I2C abort.
+ *
+ * @param[in] p_i2c_handle : HAL I2C handle whose abort completed.
+ *
+ * @return None.
+ *
+ * @note This HAL callback runs in interrupt context.
+ *
+ */
+void HAL_I2C_AbortCpltCallback(I2C_HandleTypeDef *p_i2c_handle)
+{
+    uint32_t index = 0U;
+
+    for (index = 0U; index < CORE_I2C_BUS_MAX; index++)
+    {
+        if ((p_i2c_handle == g_i2c_port[index].p_i2c_handle) &&
+            (CORE_I2C_DMA_ABORTING == g_i2c_port[index].dma_state) &&
+            (NULL != g_i2c_port[index].p_dma_semaphore_handle))
+        {
+            g_i2c_port[index].dma_state = CORE_I2C_DMA_ABORTED;
+            (void)osSemaphoreRelease(
+                (osSemaphoreId_t)g_i2c_port[index].p_dma_semaphore_handle);
+            break;
+        }
+    }
 }
 
 //******************************** Functions ********************************//

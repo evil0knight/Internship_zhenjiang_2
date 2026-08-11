@@ -22,29 +22,22 @@ Dialog DLL:      TCM.DLL V1.56.4.0
  
 <h2>Project:</h2>
 D:\work_place\zhenjiang_AUV\03_Firmware\bsp_test\MDK-ARM\bsp_test.uvprojx
-Project File Date:  07/16/2026
+Project File Date:  07/28/2026
 
 <h2>Output:</h2>
 *** Using Compiler 'V5.06 update 7 (build 960)', folder: 'E:\ProgramFile\MDK\core\ARM\ARMCC\Bin'
 Build target 'bsp_test'
-compiling temp_dept_handler.c...
-../../BSP/temp_dept/handler/inc/temp_dept_handler.h(39): warning:  #66-D: enumeration value is out of "int" range
-      TEMP_DEPT_HANDLER_RESERVED = 0x8FFFFFFF
-..\..\BSP\temp_dept\handler\src\temp_dept_handler.c: 1 warning, 0 errors
-compiling MS5837_driver.c...
-compiling freertos.c...
-../../BSP/temp_dept/handler/inc/temp_dept_handler.h(39): warning:  #66-D: enumeration value is out of "int" range
-      TEMP_DEPT_HANDLER_RESERVED = 0x8FFFFFFF
-../Core/Src/freertos.c(320): warning:  #144-D: a value of type "uint32_t (*)(void)" cannot be used to initialize an entity of type "uint32_t (*)(void *const)"
-        .pf_get_tick_count = HAL_GetTick
-../Core/Src/freertos.c(329): warning:  #144-D: a value of type "void (*)(const TickType_t)" cannot be used to initialize an entity of type "temp_dept_status_t (*)(uint32_t)"
-        .pf_os_delay_ms         = vTaskDelay,
-../Core/Src/freertos.c: 3 warnings, 0 errors
+compiling gpio.c...
+compiling i2c.c...
 compiling main.c...
+compiling usart.c...
+compiling stm32f4xx_it.c...
+compiling i2c_test.c...
+compiling stm32f4xx_hal_msp.c...
 linking...
-Program Size: Code=21176 RO-data=656 RW-data=232 ZI-data=19992  
+Program Size: Code=11336 RO-data=860 RW-data=24 ZI-data=1328  
 FromELF: creating hex file...
-"bsp_test\bsp_test.axf" - 0 Error(s), 4 Warning(s).
+"bsp_test\bsp_test.axf" - 0 Error(s), 0 Warning(s).
 
 <h2>Software Packages used:</h2>
 
@@ -67,7 +60,7 @@ Package Vendor: Keil
 <h2>Collection of Component Files used:</h2>
 
    * Component: ARM::CMSIS:CORE:5.6.0
-Build Time Elapsed:  00:00:02
+Build Time Elapsed:  00:00:03
 </pre>
 </body>
 </html>

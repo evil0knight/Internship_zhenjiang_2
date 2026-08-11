@@ -1,2 +1,33 @@
-00_Reference/
+00_Reference/*
+!00_Reference/参考资料MOC.md
+!00_Reference/电调/
+00_Reference/电调/*
+!00_Reference/电调/Flycolor_50A_BLHeli32电调.md
 .claude/
+
+# MDK-ARM build artifacts
+*.o
+*.crf
+*.d
+*.dep
+*.axf
+*.hex
+*.map
+*.lnp
+*.build_log.htm
+JLinkLog.txt
+*.uvguix.*
+*.uvguix.*.bak
+
+# Build logs
+*_build.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Test build output
+.test_build/
+
+# IDE
+.vscode/
