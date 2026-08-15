@@ -90,8 +90,6 @@ static bool service_uart_decode_control(
     auv_control_command_t *p_command);
 static void service_uart_publish_control(
     const service_uart_frame_t *p_frame);
-static void service_uart_publish_parameter(
-    const service_uart_frame_t *p_frame);
 
 //******************************** Functions ********************************//
 
@@ -298,13 +296,8 @@ void service_uart_frame_received(
             service_uart_publish_control(p_frame);
             break;
 
-        case AUV_UART_MSG_PARAMETER_REQUEST:
-            service_uart_publish_parameter(p_frame);
-            break;
-
         case AUV_UART_MSG_HEARTBEAT:
         case AUV_UART_MSG_TELEMETRY:
-        case AUV_UART_MSG_PARAMETER_RESPONSE:
         default:
             break;
     }
@@ -548,7 +541,7 @@ static void service_uart_parse_at_byte(const uint8_t data)
  */
 static void service_uart_publish_at_line(void)
 {
-    service_uart_parameter_message_t message;
+    service_uart_at_message_t message;
 
     (void)memset(&message, 0, sizeof(message));
 
@@ -559,11 +552,10 @@ static void service_uart_publish_at_line(void)
     }
 
     g_at_line[g_at_line_index] = '\0';
-    message.type = SERVICE_UART_PARAMETER_MESSAGE_AT;
-    message.content.at.data_length = g_at_line_index;
-    message.content.at.timestamp_ms = osKernelGetTickCount();
+    message.data_length = g_at_line_index;
+    message.timestamp_ms = osKernelGetTickCount();
     (void)memcpy(
-        message.content.at.data,
+        message.data,
         g_at_line,
         (size_t)g_at_line_index + 1U);
 
@@ -795,36 +787,6 @@ static void service_uart_publish_control(
         (void)xQueueOverwrite(
             (QueueHandle_t)g_control_mailbox,
             &command);
-    }
-}
-
-/**
- * @brief Queue one binary parameter request for the parameter task.
- *        将二进制参数请求投递给参数任务。
- * @param[in] p_frame Validated parameter request frame.
- * @param[out] None.
- * @return None.
- */
-static void service_uart_publish_parameter(
-    const service_uart_frame_t * const p_frame)
-{
-    service_uart_parameter_message_t message;
-
-    if ((NULL == p_frame) || (NULL == g_parameter_queue))
-    {
-        return;
-    }
-
-    (void)memset(&message, 0, sizeof(message));
-    message.type = SERVICE_UART_PARAMETER_MESSAGE_BINARY;
-    message.content.frame = *p_frame;
-    if (osOK != osMessageQueuePut(
-        g_parameter_queue,
-        &message,
-        0U,
-        0U))
-    {
-        (void)service_uart_send_text(SERVICE_UART_RESPONSE_BUSY);
     }
 }
 

@@ -97,20 +97,6 @@ bool thruster_mixer_config_is_valid(
 float thruster_mixer_apply_deadband(float value, float deadband);
 
 /**
- * @brief 对单个控制量应用变化率限制
- * @param[in] target 目标控制量
- * @param[in] previous 上周期控制量
- * @param[in] rate_per_second 每秒最大变化量
- * @param[in] dt_s 控制周期，单位 s
- * @return 限速后的控制量
- */
-float thruster_mixer_slew(
-    float target,
-    float previous,
-    float rate_per_second,
-    float dt_s);
-
-/**
  * @brief 将六自由度控制量分配到整个系统的八个推进器
  * @param[in] p_config 混控配置
  * @param[in] p_input 六自由度控制量

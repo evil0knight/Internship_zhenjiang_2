@@ -21,8 +21,11 @@
 #include "service_parameter.h"
 
 #include "bsp_adapter_port_motor.h"
+#include "boot_flag.h"
+#include "i2c_port.h"
 #include "service_control.h"
 #include "service_sensor.h"
+#include "stm32f4xx_hal.h"
 
 #include <errno.h>
 #include <float.h>
@@ -43,11 +46,12 @@
 #define SERVICE_PARAMETER_ANGLE_SCALE      100.0F
 #define SERVICE_PARAMETER_INT16_MAX        32767.0F
 #define SERVICE_PARAMETER_INT16_MIN        (-32768.0F)
-#define SERVICE_PARAMETER_PID_CONFIG_SIZE  44U
-#define SERVICE_PARAMETER_BINARY_BASE_SIZE 3U
-#define SERVICE_PARAMETER_BINARY_OK_SIZE   \
-    (SERVICE_PARAMETER_BINARY_BASE_SIZE + \
-     SERVICE_PARAMETER_PID_CONFIG_SIZE)
+
+#ifdef I2C_DIAGNOSTIC_TEST
+#define SERVICE_PARAMETER_I2C_LOG_SIZE          384U
+#define SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS   1000U
+#define SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS 200U
+#endif
 
 #define SERVICE_PARAMETER_COMMAND_AT       "AT"
 #define SERVICE_PARAMETER_COMMAND_MOTOR    "AT+MOTOR="
@@ -56,6 +60,8 @@
 #define SERVICE_PARAMETER_COMMAND_SENSOR_Q "AT+SENSOR?"
 #define SERVICE_PARAMETER_COMMAND_PID_SET  "AT+PIDSET="
 #define SERVICE_PARAMETER_COMMAND_PID_GET  "AT+PIDGET="
+#define SERVICE_PARAMETER_COMMAND_PID_GET_Q "AT+PIDGET?"
+#define SERVICE_PARAMETER_COMMAND_FWUPDATE "AT+FWUPDATE"
 #define SERVICE_PARAMETER_COMMAND_HELP     "AT+HELP"
 #define SERVICE_PARAMETER_COMMAND_HELP_Q   "AT+HELP?"
 
@@ -66,6 +72,7 @@
 #define SERVICE_PARAMETER_ERROR_BUSY       "ERROR:BUSY\r\n"
 #define SERVICE_PARAMETER_ERROR_MOTOR      "ERROR:MOTOR\r\n"
 #define SERVICE_PARAMETER_ERROR_TIMEOUT    "ERROR:TIMEOUT\r\n"
+#define SERVICE_PARAMETER_ERROR_FLASH      "ERROR:FLASH\r\n"
 
 //******************************** Defines **********************************//
 
@@ -98,15 +105,6 @@ typedef enum
     SERVICE_PARAMETER_PID_FIELD_OUTPUT_LPF_RC,
     SERVICE_PARAMETER_PID_FIELD_DERIVATIVE_LPF_RC
 } service_parameter_pid_field_t;
-
-typedef enum
-{
-    SERVICE_PARAMETER_BINARY_OK = 0,
-    SERVICE_PARAMETER_BINARY_ERROR_OPERATION,
-    SERVICE_PARAMETER_BINARY_ERROR_LOOP,
-    SERVICE_PARAMETER_BINARY_ERROR_CONFIG,
-    SERVICE_PARAMETER_BINARY_ERROR_BUSY
-} service_parameter_binary_status_t;
 
 typedef void (*service_parameter_command_handler_t)(
     const service_uart_at_message_t *p_message);
@@ -148,24 +146,12 @@ static void service_parameter_handle_pid_set(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_pid_get(
     const service_uart_at_message_t *p_message);
+static void service_parameter_handle_pid_get_all(
+    const service_uart_at_message_t *p_message);
+static void service_parameter_handle_fwupdate(
+    const service_uart_at_message_t *p_message);
 static void service_parameter_handle_help_query(
     const service_uart_at_message_t *p_message);
-static void service_parameter_process_binary(
-    const service_uart_frame_t *p_frame);
-static bool service_parameter_decode_pid_config(
-    const uint8_t *p_data,
-    pid_controller_config_t *p_config);
-static void service_parameter_encode_pid_config(
-    uint8_t *p_data,
-    const pid_controller_config_t *p_config);
-static uint32_t service_parameter_read_u32_le(const uint8_t *p_data);
-static float service_parameter_read_float_le(const uint8_t *p_data);
-static void service_parameter_write_u32_le(
-    uint8_t *p_data,
-    uint32_t value);
-static void service_parameter_write_float_le(
-    uint8_t *p_data,
-    float value);
 static service_parameter_parse_result_t
     service_parameter_parse_motor_updates(
         const char *p_text,
@@ -179,6 +165,10 @@ static service_parameter_parse_result_t
     service_parameter_parse_pid_loop(
         const char **pp_text,
         pid_auv_control_pid_loop_t *p_loop);
+static bool service_parameter_find_pid_loop(
+    const char *p_text,
+    size_t text_length,
+    pid_auv_control_pid_loop_t *p_loop);
 static service_parameter_parse_result_t
     service_parameter_parse_pid_field(
         const char **pp_text,
@@ -200,12 +190,17 @@ static service_parameter_parse_result_t
 static float service_parameter_read_pid_float(
     const pid_controller_config_t *p_config,
     service_parameter_pid_field_t field);
+static bool service_parameter_send_pid_loop(
+    pid_auv_control_pid_loop_t loop);
 static bool service_parameter_command_matches(
     const service_parameter_command_entry_t *p_entry,
     const char *p_text);
 static bool service_parameter_motor_is_active(void);
 static void service_parameter_motor_clear(void);
 static void service_parameter_check_motor_timeout(void);
+#ifdef I2C_DIAGNOSTIC_TEST
+static void service_parameter_check_i2c_diagnostic(void);
+#endif
 static int16_t service_parameter_angle_to_i16(float angle);
 static void service_parameter_send_parse_error(
     service_parameter_parse_result_t result);
@@ -219,6 +214,12 @@ static int16_t g_motor_speed[SERVICE_PARAMETER_MOTOR_COUNT] = {0};
 static bool g_motor_command_is_active = false;
 static uint32_t g_last_motor_command_ms = 0U;
 static char g_parameter_response[SERVICE_PARAMETER_RESPONSE_SIZE] = {0};
+#ifdef I2C_DIAGNOSTIC_TEST
+static char g_i2c_diagnostic_log[SERVICE_PARAMETER_I2C_LOG_SIZE] = {0};
+static uint32_t g_i2c_last_failure_count = 0U;
+static uint32_t g_i2c_last_log_ms = 0U;
+static bool g_i2c_fault_reported = false;
+#endif
 
 static const service_parameter_pid_loop_entry_t g_pid_loop_table[] =
 {
@@ -289,6 +290,16 @@ static const service_parameter_command_entry_t g_command_table[] =
         service_parameter_handle_pid_get
     },
     {
+        SERVICE_PARAMETER_COMMAND_PID_GET_Q,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_pid_get_all
+    },
+    {
+        SERVICE_PARAMETER_COMMAND_FWUPDATE,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_fwupdate
+    },
+    {
         SERVICE_PARAMETER_COMMAND_HELP,
         SERVICE_PARAMETER_MATCH_EXACT,
         service_parameter_handle_help_query
@@ -321,6 +332,11 @@ bool service_parameter_init(
 
     g_parameter_queue = parameter_queue;
     service_parameter_motor_clear();
+#ifdef I2C_DIAGNOSTIC_TEST
+    g_i2c_last_failure_count = 0U;
+    g_i2c_last_log_ms = 0U;
+    g_i2c_fault_reported = false;
+#endif
     return true;
 }
 
@@ -340,6 +356,9 @@ void service_parameter_deinit(void)
 
     service_parameter_motor_clear();
     g_parameter_queue = NULL;
+#ifdef I2C_DIAGNOSTIC_TEST
+    g_i2c_fault_reported = false;
+#endif
 }
 
 /**
@@ -351,7 +370,7 @@ void service_parameter_deinit(void)
  */
 void service_parameter_thread(void *p_argument)
 {
-    service_uart_parameter_message_t message;
+    service_uart_at_message_t message;
 
     (void)p_argument;
     (void)memset(&message, 0, sizeof(message));
@@ -364,17 +383,13 @@ void service_parameter_thread(void *p_argument)
             NULL,
             SERVICE_PARAMETER_POLL_PERIOD_MS))
         {
-            if (SERVICE_UART_PARAMETER_MESSAGE_AT == message.type)
-            {
-                service_parameter_process_message(&message.content.at);
-            }
-            else if (SERVICE_UART_PARAMETER_MESSAGE_BINARY == message.type)
-            {
-                service_parameter_process_binary(&message.content.frame);
-            }
+            service_parameter_process_message(&message);
         }
 
         service_parameter_check_motor_timeout();
+#ifdef I2C_DIAGNOSTIC_TEST
+        service_parameter_check_i2c_diagnostic();
+#endif
     }
 }
 
@@ -419,190 +434,6 @@ void service_parameter_process_message(
 }
 
 /**
- * @brief Read or write one complete PID loop through a binary parameter frame.
- *        通过二进制参数帧读取或写入一个完整 PID 环。
- * @param[in] p_frame Validated request frame.
- * @param[out] None.
- * @return None.
- */
-static void service_parameter_process_binary(
-    const service_uart_frame_t * const p_frame)
-{
-    uint8_t response[SERVICE_PARAMETER_BINARY_OK_SIZE] = {0};
-    uint16_t response_size = SERVICE_PARAMETER_BINARY_BASE_SIZE;
-    uint8_t operation = 0xFFU;
-    uint8_t loop_value = 0xFFU;
-    pid_auv_control_pid_loop_t loop = PID_AUV_LOOP_COUNT;
-    pid_auv_control_status_t control_status =
-        PID_AUV_CONTROL_ERROR_PARAMETER;
-    pid_controller_config_t config = {0};
-
-    if (NULL == p_frame)
-    {
-        return;
-    }
-    if (0U < p_frame->payload_length)
-    {
-        operation = p_frame->payload[0];
-    }
-    if (1U < p_frame->payload_length)
-    {
-        loop_value = p_frame->payload[1];
-    }
-    response[0] = SERVICE_PARAMETER_BINARY_ERROR_OPERATION;
-    response[1] = operation;
-    response[2] = loop_value;
-
-    if ((AUV_UART_PARAMETER_GET != operation) &&
-        (AUV_UART_PARAMETER_SET != operation))
-    {
-        goto send_response;
-    }
-    if (PID_AUV_LOOP_COUNT <= loop_value)
-    {
-        response[0] = SERVICE_PARAMETER_BINARY_ERROR_LOOP;
-        goto send_response;
-    }
-    loop = (pid_auv_control_pid_loop_t)loop_value;
-
-    if (AUV_UART_PARAMETER_GET == operation)
-    {
-        if (SERVICE_UART_PARAMETER_GET_SIZE != p_frame->payload_length)
-        {
-            response[0] = SERVICE_PARAMETER_BINARY_ERROR_CONFIG;
-            goto send_response;
-        }
-    }
-    else
-    {
-        if ((SERVICE_UART_PARAMETER_SET_SIZE != p_frame->payload_length) ||
-            !service_parameter_decode_pid_config(
-                &p_frame->payload[2],
-                &config) ||
-            !pid_controller_config_is_valid(&config))
-        {
-            response[0] = SERVICE_PARAMETER_BINARY_ERROR_CONFIG;
-            goto send_response;
-        }
-        control_status = service_control_pid_config_set(loop, &config);
-        if (PID_AUV_CONTROL_OK != control_status)
-        {
-            response[0] =
-                (PID_AUV_CONTROL_ERROR_PARAMETER == control_status)
-                ? SERVICE_PARAMETER_BINARY_ERROR_CONFIG
-                : SERVICE_PARAMETER_BINARY_ERROR_BUSY;
-            goto send_response;
-        }
-    }
-
-    control_status = service_control_pid_config_get(loop, &config);
-    if (PID_AUV_CONTROL_OK != control_status)
-    {
-        response[0] = SERVICE_PARAMETER_BINARY_ERROR_BUSY;
-        goto send_response;
-    }
-
-    response[0] = SERVICE_PARAMETER_BINARY_OK;
-    service_parameter_encode_pid_config(&response[3], &config);
-    response_size = SERVICE_PARAMETER_BINARY_OK_SIZE;
-
-send_response:
-    (void)service_uart_send_frame(
-        AUV_UART_MSG_PARAMETER_RESPONSE,
-        p_frame->sequence,
-        response,
-        response_size);
-}
-
-/** @brief Decode the fixed little-endian PID configuration payload. */
-static bool service_parameter_decode_pid_config(
-    const uint8_t * const p_data,
-    pid_controller_config_t * const p_config)
-{
-    if ((NULL == p_data) || (NULL == p_config))
-    {
-        return false;
-    }
-
-    p_config->kp = service_parameter_read_float_le(&p_data[0]);
-    p_config->ki = service_parameter_read_float_le(&p_data[4]);
-    p_config->kd = service_parameter_read_float_le(&p_data[8]);
-    p_config->max_output = service_parameter_read_float_le(&p_data[12]);
-    p_config->dead_band = service_parameter_read_float_le(&p_data[16]);
-    p_config->improvements = service_parameter_read_u32_le(&p_data[20]);
-    p_config->integral_limit =
-        service_parameter_read_float_le(&p_data[24]);
-    p_config->coefficient_a =
-        service_parameter_read_float_le(&p_data[28]);
-    p_config->coefficient_b =
-        service_parameter_read_float_le(&p_data[32]);
-    p_config->output_lpf_rc =
-        service_parameter_read_float_le(&p_data[36]);
-    p_config->derivative_lpf_rc =
-        service_parameter_read_float_le(&p_data[40]);
-    return true;
-}
-
-/** @brief Encode the fixed little-endian PID configuration payload. */
-static void service_parameter_encode_pid_config(
-    uint8_t * const p_data,
-    const pid_controller_config_t * const p_config)
-{
-    service_parameter_write_float_le(&p_data[0], p_config->kp);
-    service_parameter_write_float_le(&p_data[4], p_config->ki);
-    service_parameter_write_float_le(&p_data[8], p_config->kd);
-    service_parameter_write_float_le(&p_data[12], p_config->max_output);
-    service_parameter_write_float_le(&p_data[16], p_config->dead_band);
-    service_parameter_write_u32_le(&p_data[20], p_config->improvements);
-    service_parameter_write_float_le(&p_data[24], p_config->integral_limit);
-    service_parameter_write_float_le(&p_data[28], p_config->coefficient_a);
-    service_parameter_write_float_le(&p_data[32], p_config->coefficient_b);
-    service_parameter_write_float_le(&p_data[36], p_config->output_lpf_rc);
-    service_parameter_write_float_le(
-        &p_data[40],
-        p_config->derivative_lpf_rc);
-}
-
-static uint32_t service_parameter_read_u32_le(
-    const uint8_t * const p_data)
-{
-    return (uint32_t)p_data[0] |
-        ((uint32_t)p_data[1] << 8U) |
-        ((uint32_t)p_data[2] << 16U) |
-        ((uint32_t)p_data[3] << 24U);
-}
-
-static float service_parameter_read_float_le(
-    const uint8_t * const p_data)
-{
-    uint32_t value = service_parameter_read_u32_le(p_data);
-    float result = 0.0F;
-
-    (void)memcpy(&result, &value, sizeof(result));
-    return result;
-}
-
-static void service_parameter_write_u32_le(
-    uint8_t * const p_data,
-    const uint32_t value)
-{
-    p_data[0] = (uint8_t)(value & 0xFFU);
-    p_data[1] = (uint8_t)((value >> 8U) & 0xFFU);
-    p_data[2] = (uint8_t)((value >> 16U) & 0xFFU);
-    p_data[3] = (uint8_t)(value >> 24U);
-}
-
-static void service_parameter_write_float_le(
-    uint8_t * const p_data,
-    const float value)
-{
-    uint32_t raw_value = 0U;
-
-    (void)memcpy(&raw_value, &value, sizeof(raw_value));
-    service_parameter_write_u32_le(p_data, raw_value);
-}
-
-/**
  * @brief Respond to the base AT communication test command.
  *        响应基础 AT 通信测试命令。
  * @param[in] p_message Complete AT command message.
@@ -633,6 +464,7 @@ static void service_parameter_handle_motor_set(
     motor_status_t motor_status = MOTOR_OK;
     uint32_t index = 0U;
     uint32_t now_ms = osKernelGetTickCount();
+    bool motor_test_requested = false;
 //----------------------↑define --------------------------------------------//
 
     if ((now_ms - p_message->timestamp_ms) >=
@@ -653,6 +485,19 @@ static void service_parameter_handle_motor_set(
         service_parameter_send_parse_error(parse_result);
         return;
     }
+
+    for (index = 0U; index < SERVICE_PARAMETER_MOTOR_COUNT; index++)
+    {
+        int16_t requested_speed = update_group[index]
+            ? speed_group[index]
+            : g_motor_speed[index];
+        if (0 != requested_speed)
+        {
+            motor_test_requested = true;
+            break;
+        }
+    }
+    service_control_motor_test_set_active(motor_test_requested);
 
     for (index = 0U; index < SERVICE_PARAMETER_MOTOR_COUNT; index++)
     {
@@ -882,8 +727,8 @@ static void service_parameter_handle_pid_set(
 }
 
 /**
- * @brief Parse and return one field of one PID loop
- *        解析并返回一个 PID 环中的一个参数
+ * @brief Return one field or the complete configuration of one PID loop.
+ *        返回一个 PID 环的单字段或完整配置。
  * @param[in] p_message Complete PIDGET command message
  * @return None
  */
@@ -899,6 +744,25 @@ static void service_parameter_handle_pid_get(
     service_parameter_parse_result_t parse_result =
         SERVICE_PARAMETER_PARSE_OK;
     int text_length = 0;
+
+    if (NULL == strchr(p_cursor, ','))
+    {
+        if (!service_parameter_find_pid_loop(
+                p_cursor,
+                strlen(p_cursor),
+                &loop))
+        {
+            (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_SYNTAX);
+            return;
+        }
+        if (!service_parameter_send_pid_loop(loop))
+        {
+            (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+            return;
+        }
+        (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+        return;
+    }
 
     parse_result = service_parameter_parse_pid_loop(&p_cursor, &loop);
     if (SERVICE_PARAMETER_PARSE_OK == parse_result)
@@ -954,6 +818,53 @@ static void service_parameter_handle_pid_get(
 }
 
 /**
+ * @brief Return the complete configuration of every PID loop.
+ *        返回全部 PID 环的完整配置。
+ * @param[in] p_message Complete PIDGET query message.
+ * @return None.
+ */
+static void service_parameter_handle_pid_get_all(
+    const service_uart_at_message_t * const p_message)
+{
+    uint32_t index = 0U;
+
+    (void)p_message;
+    for (index = 0U;
+         index < (sizeof(g_pid_loop_table) /
+                  sizeof(g_pid_loop_table[0]));
+         index++)
+    {
+        if (!service_parameter_send_pid_loop(
+                g_pid_loop_table[index].loop))
+        {
+            (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+            return;
+        }
+    }
+    (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+}
+
+/**
+ * @brief Stop propulsion, request Bootloader mode, and reset the MCU.
+ * @param[in] p_message Complete FWUPDATE command message.
+ * @return None.
+ */
+static void service_parameter_handle_fwupdate(
+    const service_uart_at_message_t * const p_message)
+{
+    (void)p_message;
+    (void)drv_adapter_motor_stop_all();
+    service_parameter_motor_clear();
+
+    if (!boot_flag_request_upgrade())
+    {
+        (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_FLASH);
+        return;
+    }
+    HAL_NVIC_SystemReset();
+}
+
+/**
  * @brief Return the supported AT command list.
  *        返回支持的 AT 命令列表。
  * @param[in] p_message Complete AT command message.
@@ -969,6 +880,8 @@ static void service_parameter_handle_help_query(
         "\r\nAT+MSTOP,\r\nAT+SENSOR?,"
         "\r\nAT+PIDSET=<LOOP>,<FIELD>,<VALUE>,"
         "\r\nAT+PIDGET=<LOOP>,<FIELD>,"
+        "\r\nAT+PIDGET=<LOOP>,\r\nAT+PIDGET?,"
+        "\r\nAT+FWUPDATE,"
         "\r\nAT+HELP,\r\nAT+HELP?\r\nOK\r\n");
 }
 
@@ -1148,7 +1061,6 @@ static service_parameter_parse_result_t
 {
     const char *p_end = NULL;
     size_t name_length = 0U;
-    uint32_t index = 0U;
 
     if ((NULL == pp_text) || (NULL == *pp_text) || (NULL == p_loop))
     {
@@ -1160,25 +1072,42 @@ static service_parameter_parse_result_t
         return SERVICE_PARAMETER_PARSE_SYNTAX;
     }
     name_length = (size_t)(p_end - *pp_text);
+    if (!service_parameter_find_pid_loop(*pp_text, name_length, p_loop))
+    {
+        return SERVICE_PARAMETER_PARSE_SYNTAX;
+    }
+    *pp_text = p_end + 1;
+    return SERVICE_PARAMETER_PARSE_OK;
+}
 
+/** @brief Find one PID loop by its exact wire name. */
+static bool service_parameter_find_pid_loop(
+    const char * const p_text,
+    const size_t text_length,
+    pid_auv_control_pid_loop_t * const p_loop)
+{
+    uint32_t index = 0U;
+
+    if ((NULL == p_text) || (NULL == p_loop) || (0U == text_length))
+    {
+        return false;
+    }
     for (index = 0U;
          index < (sizeof(g_pid_loop_table) /
                   sizeof(g_pid_loop_table[0]));
          index++)
     {
-        if ((name_length == strlen(g_pid_loop_table[index].p_name)) &&
+        if ((text_length == strlen(g_pid_loop_table[index].p_name)) &&
             (0 == strncmp(
-                *pp_text,
+                p_text,
                 g_pid_loop_table[index].p_name,
-                name_length)))
+                text_length)))
         {
             *p_loop = g_pid_loop_table[index].loop;
-            *pp_text = p_end + 1;
-            return SERVICE_PARAMETER_PARSE_OK;
+            return true;
         }
     }
-
-    return SERVICE_PARAMETER_PARSE_SYNTAX;
+    return false;
 }
 
 /**
@@ -1492,6 +1421,45 @@ static float service_parameter_read_pid_float(
     }
 }
 
+/** @brief Send all wire fields for one PID loop on one AT response line. */
+static bool service_parameter_send_pid_loop(
+    const pid_auv_control_pid_loop_t loop)
+{
+    pid_controller_config_t config = {0};
+    int text_length = 0;
+
+    if ((PID_AUV_LOOP_COUNT <= loop) ||
+        (PID_AUV_CONTROL_OK != service_control_pid_config_get(
+            loop,
+            &config)))
+    {
+        return false;
+    }
+    text_length = snprintf(
+        g_parameter_response,
+        sizeof(g_parameter_response),
+        "+PIDLOOP:%s,%.7g,%.7g,%.7g,%.7g,%.7g,0x%lX,"
+        "%.7g,%.7g,%.7g,%.7g,%.7g\r\n",
+        g_pid_loop_table[(uint32_t)loop].p_name,
+        (double)config.kp,
+        (double)config.ki,
+        (double)config.kd,
+        (double)config.max_output,
+        (double)config.dead_band,
+        (unsigned long)config.improvements,
+        (double)config.integral_limit,
+        (double)config.coefficient_a,
+        (double)config.coefficient_b,
+        (double)config.output_lpf_rc,
+        (double)config.derivative_lpf_rc);
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_parameter_response) <= text_length))
+    {
+        return false;
+    }
+    return service_uart_send_text(g_parameter_response);
+}
+
 /**
  * @brief Compare one AT line against an exact or prefix table entry.
  *        按精确或前缀方式匹配一条 AT 命令表项。
@@ -1560,6 +1528,7 @@ static void service_parameter_motor_clear(void)
     (void)memset(g_motor_speed, 0, sizeof(g_motor_speed));
     g_motor_command_is_active = false;
     g_last_motor_command_ms = 0U;
+    service_control_motor_test_set_active(false);
 }
 
 /**
@@ -1586,6 +1555,116 @@ static void service_parameter_check_motor_timeout(void)
         service_parameter_motor_clear();
     }
 }
+
+#ifdef I2C_DIAGNOSTIC_TEST
+static void service_parameter_check_i2c_diagnostic(void)
+{
+    core_i2c_diagnostic_t diagnostic = {0};
+    uint32_t now_ms = osKernelGetTickCount();
+    bool new_failure = false;
+    bool log_due = false;
+    const char *p_event = NULL;
+    int text_length = 0;
+
+    if (!core_i2c_get_diagnostic(
+            CORE_I2C_BUS_1, &diagnostic))
+    {
+        return;
+    }
+
+    new_failure = (diagnostic.failure_count !=
+        g_i2c_last_failure_count);
+    g_i2c_last_failure_count = diagnostic.failure_count;
+
+    if (diagnostic.fault_active)
+    {
+        log_due = !g_i2c_fault_reported ||
+            ((now_ms - g_i2c_last_log_ms) >=
+             SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS);
+        p_event = "FAULT";
+    }
+    else if (g_i2c_fault_reported &&
+             ((now_ms - diagnostic.last_failure_ms) >=
+              SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS))
+    {
+        if ((0U == g_i2c_last_log_ms) ||
+            ((now_ms - g_i2c_last_log_ms) >=
+             SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS))
+        {
+            text_length = snprintf(
+                g_i2c_diagnostic_log,
+                sizeof(g_i2c_diagnostic_log),
+                "+I2CDBG:RECOVERED,OK=%lu,FAIL=%lu,"
+                "LAST_FAIL_MS=%lu\r\n",
+                (unsigned long)diagnostic.success_count,
+                (unsigned long)diagnostic.failure_count,
+                (unsigned long)diagnostic.last_failure_ms);
+            g_i2c_last_log_ms = now_ms;
+            if ((0 < text_length) &&
+                ((int)sizeof(g_i2c_diagnostic_log) > text_length) &&
+                service_uart_send_text(g_i2c_diagnostic_log))
+            {
+                g_i2c_fault_reported = false;
+            }
+        }
+        return;
+    }
+    else if (new_failure &&
+             ((0U == g_i2c_last_log_ms) ||
+              ((now_ms - g_i2c_last_log_ms) >=
+               SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS)))
+    {
+        log_due = true;
+        p_event = "TRANSIENT";
+    }
+
+    if (!log_due || (NULL == p_event))
+    {
+        return;
+    }
+
+    text_length = snprintf(
+        g_i2c_diagnostic_log,
+        sizeof(g_i2c_diagnostic_log),
+        "+I2CDBG:%s,OP=%lu,WHY=%lu,CORE=%lu,HAL=%lu,"
+        "HSTATE=0x%lX,HERR=0x%lX,DMA=%lu,OWNER=0x%lX,"
+        "STREAK=%lu\r\n"
+        "+I2CDBG:COUNT,OK=%lu,FAIL=%lu,MTX_TO=%lu,REL=%lu,"
+        "BUSY=%lu,TIMEOUT=%lu,HAL_ERR=%lu,DMA_START=%lu,"
+        "DMA_WAIT=%lu,REC=%lu,REC_FAIL=%lu\r\n",
+        p_event,
+        (unsigned long)diagnostic.last_operation,
+        (unsigned long)diagnostic.last_reason,
+        (unsigned long)diagnostic.last_core_status,
+        (unsigned long)diagnostic.last_hal_status,
+        (unsigned long)diagnostic.hal_state,
+        (unsigned long)diagnostic.hal_error,
+        (unsigned long)diagnostic.dma_state,
+        (unsigned long)diagnostic.mutex_owner,
+        (unsigned long)diagnostic.consecutive_failures,
+        (unsigned long)diagnostic.success_count,
+        (unsigned long)diagnostic.failure_count,
+        (unsigned long)diagnostic.mutex_timeout_count,
+        (unsigned long)diagnostic.mutex_release_failure_count,
+        (unsigned long)diagnostic.hal_busy_count,
+        (unsigned long)diagnostic.hal_timeout_count,
+        (unsigned long)diagnostic.hal_error_count,
+        (unsigned long)diagnostic.dma_start_failure_count,
+        (unsigned long)diagnostic.dma_wait_timeout_count,
+        (unsigned long)diagnostic.recovery_attempt_count,
+        (unsigned long)diagnostic.recovery_failure_count);
+    g_i2c_last_log_ms = now_ms;
+    if (diagnostic.fault_active)
+    {
+        g_i2c_fault_reported = true;
+    }
+    if ((0 < text_length) &&
+        ((int)sizeof(g_i2c_diagnostic_log) > text_length))
+    {
+        (void)service_uart_send_text(g_i2c_diagnostic_log);
+    }
+}
+#endif
 
 /**
  * @brief Convert a degree value to saturated 0.01-degree units.

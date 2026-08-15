@@ -37,8 +37,6 @@
 #define SERVICE_UART_HEADER_SIZE           6U
 #define SERVICE_UART_PAYLOAD_MAX_SIZE      128U
 #define SERVICE_UART_CONTROL_PAYLOAD_SIZE  20U
-#define SERVICE_UART_PARAMETER_GET_SIZE    2U
-#define SERVICE_UART_PARAMETER_SET_SIZE    46U
 #define SERVICE_UART_AT_LINE_MAX_SIZE      96U
 
 //******************************** Defines **********************************//
@@ -89,30 +87,13 @@
  * @brief Describe supported binary UART message types.
  *        描述当前支持的二进制 UART 消息类型。
  *
- * Parameter request payload / 参数请求 Payload:
- * GET: Operation(0x00), Loop(0..8)
- * SET: Operation(0x01), Loop(0..8), PID configuration(44 bytes)
- *
- * Parameter response payload / 参数应答 Payload:
- * Status, Operation, Loop[, PID configuration(44 bytes)]
- * The response echoes the request sequence. Successful GET and SET responses
- * include the current complete configuration of the selected loop.
- * 应答沿用请求序号，成功的查询和写入均返回对应环的完整当前参数。
  */
 typedef enum
 {
     AUV_UART_MSG_CONTROL = 0x01,
     AUV_UART_MSG_TELEMETRY = 0x10,
-    AUV_UART_MSG_HEARTBEAT = 0x11,
-    AUV_UART_MSG_PARAMETER_REQUEST = 0x20,
-    AUV_UART_MSG_PARAMETER_RESPONSE = 0x21
+    AUV_UART_MSG_HEARTBEAT = 0x11
 } auv_uart_message_type_t;
-
-typedef enum
-{
-    AUV_UART_PARAMETER_GET = 0,
-    AUV_UART_PARAMETER_SET
-} auv_uart_parameter_operation_t;
 
 /**
  * @brief Store one validated binary UART frame.
@@ -157,23 +138,6 @@ typedef struct
     uint32_t timestamp_ms; /* Receive time. / 接收时间。 */
     char data[SERVICE_UART_AT_LINE_MAX_SIZE];
 } service_uart_at_message_t;
-
-typedef enum
-{
-    SERVICE_UART_PARAMETER_MESSAGE_AT = 0,
-    SERVICE_UART_PARAMETER_MESSAGE_BINARY
-} service_uart_parameter_message_type_t;
-
-/** @brief Store one AT or binary request for the parameter task. */
-typedef struct
-{
-    service_uart_parameter_message_type_t type;
-    union
-    {
-        service_uart_at_message_t at;
-        service_uart_frame_t frame;
-    } content;
-} service_uart_parameter_message_t;
 
 //******************************** Typedef **********************************//
 

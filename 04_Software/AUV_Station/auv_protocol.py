@@ -9,20 +9,7 @@ import struct
 SOF = b"\xAA\x55"
 PROTOCOL_VERSION = 0x02
 MESSAGE_TYPE_CONTROL = 0x01
-MESSAGE_TYPE_PARAMETER_REQUEST = 0x20
-MESSAGE_TYPE_PARAMETER_RESPONSE = 0x21
 CONTROL_PAYLOAD_SIZE = 20
-PARAMETER_CONFIG_SIZE = 44
-PARAMETER_GET = 0
-PARAMETER_SET = 1
-PARAMETER_STATUS_OK = 0
-PARAMETER_STATUS_NAMES = {
-    0: "成功",
-    1: "操作类型无效",
-    2: "PID 环编号无效",
-    3: "参数无效",
-    4: "控制器忙或仍处于解锁状态",
-}
 
 PID_LOOP_NAMES = (
     "DEPTH_POSITION",
@@ -62,10 +49,12 @@ YAW_MIN = -18000
 YAW_MAX = 18000
 GEAR_MIN = 0
 GEAR_MAX = 2
+MOTOR_COUNT = 8
+MOTOR_SPEED_MIN = -1000
+MOTOR_SPEED_MAX = 1000
 
 _HEADER_FORMAT = "<BBHH"
 _PAYLOAD_FORMAT = "<hhhhBBhhhi"
-_PARAMETER_CONFIG_FORMAT = "<fffffIfffff"
 _CRC_FORMAT = "<H"
 
 
@@ -96,11 +85,18 @@ class PidConfig:
 
 
 @dataclass(frozen=True)
-class ParameterResponse:
-    status: int
-    operation: int
-    loop: int
-    config: PidConfig | None
+class SensorSnapshot:
+    valid_flags: int
+    temperature_centi_c: int
+    depth_mm: int
+    roll_cdeg: int
+    pitch_cdeg: int
+    yaw_cdeg: int
+
+
+@dataclass(frozen=True)
+class AtLine:
+    text: str
 
 
 @dataclass(frozen=True)
@@ -187,44 +183,153 @@ def build_control_frame(command: ControlCommand, sequence: int) -> bytes:
     return build_frame(MESSAGE_TYPE_CONTROL, sequence, payload)
 
 
-def build_parameter_get_frame(loop: int, sequence: int) -> bytes:
-    _validate_pid_loop(loop)
-    return build_frame(
-        MESSAGE_TYPE_PARAMETER_REQUEST,
-        sequence,
-        struct.pack("<BB", PARAMETER_GET, loop),
-    )
-
-
-def build_parameter_set_frame(
-    loop: int, config: PidConfig, sequence: int
-) -> bytes:
-    _validate_pid_loop(loop)
-    config.validate_wire_range()
-    payload = struct.pack("<BB", PARAMETER_SET, loop) + _pack_pid_config(config)
-    return build_frame(MESSAGE_TYPE_PARAMETER_REQUEST, sequence, payload)
-
-
 def _validate_pid_loop(loop: int) -> None:
     if not 0 <= loop < len(PID_LOOP_NAMES):
         raise ValueError("PID loop must be in [0, 8]")
 
 
-def _pack_pid_config(config: PidConfig) -> bytes:
-    return struct.pack(
-        _PARAMETER_CONFIG_FORMAT,
-        config.kp,
-        config.ki,
-        config.kd,
-        config.max_output,
-        config.dead_band,
-        config.improvements,
-        config.integral_limit,
-        config.coefficient_a,
-        config.coefficient_b,
-        config.output_lpf_rc,
-        config.derivative_lpf_rc,
+def _validate_pid_field(field: int) -> None:
+    if not 0 <= field < len(PID_FIELD_NAMES):
+        raise ValueError("PID field is out of range")
+
+
+def build_pid_get_command(loop: int, field: int) -> bytes:
+    _validate_pid_loop(loop)
+    _validate_pid_field(field)
+    return (
+        f"AT+PIDGET={PID_LOOP_NAMES[loop]},"
+        f"{PID_FIELD_NAMES[field].upper()}\r\n"
+    ).encode("ascii")
+
+
+def build_pid_get_loop_command(loop: int) -> bytes:
+    _validate_pid_loop(loop)
+    return f"AT+PIDGET={PID_LOOP_NAMES[loop]}\r\n".encode("ascii")
+
+
+def build_pid_get_all_command() -> bytes:
+    return b"AT+PIDGET?\r\n"
+
+
+def build_pid_set_command(loop: int, field: int, value: str) -> bytes:
+    _validate_pid_loop(loop)
+    _validate_pid_field(field)
+    if not value or any(character in value for character in ",\r\n"):
+        raise ValueError("invalid PID value")
+    return (
+        f"AT+PIDSET={PID_LOOP_NAMES[loop]},"
+        f"{PID_FIELD_NAMES[field].upper()},{value}\r\n"
+    ).encode("ascii")
+
+
+def build_motor_set_command(speeds: list[int] | tuple[int, ...]) -> bytes:
+    if len(speeds) != MOTOR_COUNT:
+        raise ValueError("exactly eight motor speeds are required")
+    if any(not MOTOR_SPEED_MIN <= speed <= MOTOR_SPEED_MAX
+           for speed in speeds):
+        raise ValueError("motor speed must be in [-1000, 1000]")
+    updates = ",".join(
+        f"{motor + 1},{speed}" for motor, speed in enumerate(speeds)
     )
+    return f"AT+MOTOR={updates}\r\n".encode("ascii")
+
+
+def build_motor_query_command() -> bytes:
+    return b"AT+MOTOR?\r\n"
+
+
+def build_motor_stop_command() -> bytes:
+    return b"AT+MSTOP\r\n"
+
+
+def parse_motor_line(text: str) -> tuple[int, ...]:
+    if not text.startswith("+MOTOR:"):
+        raise ValueError("not a motor response")
+    parts = text[7:].split(",")
+    if len(parts) != MOTOR_COUNT:
+        raise ValueError("invalid motor response")
+    try:
+        speeds = tuple(int(value, 10) for value in parts)
+    except ValueError as exc:
+        raise ValueError("invalid motor speed") from exc
+    if any(not MOTOR_SPEED_MIN <= speed <= MOTOR_SPEED_MAX
+           for speed in speeds):
+        raise ValueError("motor speed is out of range")
+    return speeds
+
+
+def build_sensor_query_command() -> bytes:
+    return b"AT+SENSOR?\r\n"
+
+
+def parse_sensor_line(text: str) -> SensorSnapshot:
+    prefix = "+SENSOR:"
+    if not text.startswith(prefix):
+        raise ValueError("not a sensor response")
+    expected_names = ("VALID", "TEMP", "DEPTH", "ROLL", "PITCH", "YAW")
+    parts = text[len(prefix):].split(",")
+    if len(parts) != len(expected_names):
+        raise ValueError("invalid sensor response")
+    values = []
+    for part, expected_name in zip(parts, expected_names):
+        name, separator, value_text = part.partition("=")
+        if separator != "=" or name != expected_name:
+            raise ValueError("invalid sensor response field")
+        try:
+            values.append(int(value_text, 10))
+        except ValueError as exc:
+            raise ValueError("invalid sensor response value") from exc
+    if not 0 <= values[0] <= 0x03:
+        raise ValueError("invalid sensor validity flags")
+    if any(not -32768 <= value <= 32767 for value in values[3:]):
+        raise ValueError("sensor attitude is out of range")
+    return SensorSnapshot(*values)
+
+
+def parse_pid_value_line(text: str) -> tuple[int, int, str]:
+    if not text.startswith("+PID:"):
+        raise ValueError("not a PID response")
+    parts = text[5:].split(",")
+    if len(parts) != 3:
+        raise ValueError("invalid PID response")
+    try:
+        loop = PID_LOOP_NAMES.index(parts[0])
+        field = tuple(name.upper() for name in PID_FIELD_NAMES).index(parts[1])
+    except ValueError as exc:
+        raise ValueError("unknown PID loop or field") from exc
+    if not parts[2]:
+        raise ValueError("missing PID value")
+    return loop, field, parts[2]
+
+
+def parse_pid_loop_line(text: str) -> tuple[int, PidConfig]:
+    if not text.startswith("+PIDLOOP:"):
+        raise ValueError("not a PID loop response")
+    parts = text[9:].split(",")
+    if len(parts) != 1 + len(PID_FIELD_NAMES):
+        raise ValueError("invalid PID loop response")
+    try:
+        loop = PID_LOOP_NAMES.index(parts[0])
+        values = [float(value) for value in parts[1:6]]
+        improvements = int(parts[6], 0)
+        values.extend(float(value) for value in parts[7:])
+    except ValueError as exc:
+        raise ValueError("invalid PID loop value") from exc
+    config = PidConfig(
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        improvements,
+        values[5],
+        values[6],
+        values[7],
+        values[8],
+        values[9],
+    )
+    config.validate_wire_range()
+    return loop, config
 
 
 def decode_frame(frame: bytes) -> BinaryFrame:
@@ -244,25 +349,6 @@ def decode_frame(frame: bytes) -> BinaryFrame:
     if received_crc != crc16_ccitt(frame[header_start:-2]):
         raise ValueError("binary frame CRC mismatch")
     return BinaryFrame(message_type, sequence, frame[header_end:-2])
-
-
-def decode_parameter_response(frame: BinaryFrame) -> ParameterResponse:
-    if frame.message_type != MESSAGE_TYPE_PARAMETER_RESPONSE:
-        raise ValueError("not a parameter response")
-    if len(frame.payload) not in (3, 3 + PARAMETER_CONFIG_SIZE):
-        raise ValueError("invalid parameter response size")
-    status, operation, loop = struct.unpack("<BBB", frame.payload[:3])
-    config = None
-    if status == PARAMETER_STATUS_OK:
-        _validate_pid_loop(loop)
-        if len(frame.payload) != 3 + PARAMETER_CONFIG_SIZE:
-            raise ValueError("successful response has no PID configuration")
-        config = PidConfig(*struct.unpack(
-            _PARAMETER_CONFIG_FORMAT, frame.payload[3:]
-        ))
-    elif len(frame.payload) != 3:
-        raise ValueError("failed response unexpectedly contains configuration")
-    return ParameterResponse(status, operation, loop, config)
 
 
 class FrameStreamDecoder:
@@ -299,6 +385,54 @@ class FrameStreamDecoder:
             except ValueError:
                 del self._buffer[0]
         return frames
+
+
+class MixedStreamDecoder:
+    """Extract binary frames and CR/LF-terminated AT lines in wire order."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    def feed(self, data: bytes) -> list[BinaryFrame | AtLine]:
+        self._buffer.extend(data)
+        events: list[BinaryFrame | AtLine] = []
+        while self._buffer:
+            if self._buffer.startswith(SOF):
+                if len(self._buffer) < 8:
+                    break
+                version, _type, _sequence, payload_size = struct.unpack(
+                    _HEADER_FORMAT, self._buffer[2:8]
+                )
+                if version != PROTOCOL_VERSION or payload_size > 128:
+                    del self._buffer[0]
+                    continue
+                frame_size = 10 + payload_size
+                if len(self._buffer) < frame_size:
+                    break
+                candidate = bytes(self._buffer[:frame_size])
+                try:
+                    events.append(decode_frame(candidate))
+                    del self._buffer[:frame_size]
+                except ValueError:
+                    del self._buffer[0]
+                continue
+
+            binary_start = self._buffer.find(SOF)
+            newline = self._buffer.find(b"\n")
+            if newline >= 0 and (binary_start < 0 or newline < binary_start):
+                raw_line = bytes(self._buffer[:newline + 1])
+                del self._buffer[:newline + 1]
+                text = raw_line.rstrip(b"\r\n").decode("ascii", errors="replace")
+                if text:
+                    events.append(AtLine(text))
+                continue
+            if binary_start >= 0:
+                del self._buffer[:binary_start]
+                continue
+            if len(self._buffer) > 512:
+                del self._buffer[:-512]
+            break
+        return events
 
 
 def decode_control_frame(frame: bytes) -> tuple[int, ControlCommand]:

@@ -32,8 +32,8 @@
 //******************************** Declaring ********************************//
 
 /**
- * @brief Register the AT and binary parameter request FIFO queue.
- *        注册 AT 与二进制参数请求 FIFO 队列。
+ * @brief Register the AT parameter request FIFO queue.
+ *        注册 AT 参数请求 FIFO 队列。
  * @param[in] parameter_queue Parameter request queue.
  * @param[out] None.
  * @return true on success, otherwise false.

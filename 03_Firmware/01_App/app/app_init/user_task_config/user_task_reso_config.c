@@ -47,7 +47,7 @@ st_userqueuecfg_t st_userqueuecfg[Queue_IDX_MAX] =
     /* Name, Depth, Item Size, Handle */
     {"UartParseMail", 1U, sizeof(uint32_t), NULL},
     {"UartCtrlMail", 1U, sizeof(auv_control_command_t), NULL},
-    {"UartParamQueue", 4U, sizeof(service_uart_parameter_message_t), NULL}
+    {"UartParamQueue", 4U, sizeof(service_uart_at_message_t), NULL}
 };
 
 st_usermutexcfg_t st_usermutexcfg[USER_MUTEX_NUM] =

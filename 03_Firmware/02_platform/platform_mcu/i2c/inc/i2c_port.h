@@ -18,8 +18,12 @@
 #ifndef I2C_PORT_H
 #define I2C_PORT_H
 
+/* Temporary fault instrumentation. Comment out for production firmware. */
+//#define I2C_DIAGNOSTIC_TEST
+
 //******************************** Includes *********************************//
 
+#include <stdbool.h>
 #include <stdint.h>
 
 //******************************** Includes *********************************//
@@ -47,6 +51,56 @@ typedef enum
     CORE_I2C_MEM_ADDRESS_16BIT = 2,
     CORE_I2C_MEM_ADDRESS_RESERVED = 0x7FFFFFFF
 } core_i2c_mem_address_size_t;
+
+#ifdef I2C_DIAGNOSTIC_TEST
+typedef enum
+{
+    CORE_I2C_DIAG_OPERATION_NONE = 0,
+    CORE_I2C_DIAG_OPERATION_WRITE,
+    CORE_I2C_DIAG_OPERATION_READ,
+    CORE_I2C_DIAG_OPERATION_MEM_WRITE,
+    CORE_I2C_DIAG_OPERATION_MEM_READ_DMA
+} core_i2c_diagnostic_operation_t;
+
+typedef enum
+{
+    CORE_I2C_DIAG_REASON_NONE = 0,
+    CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
+    CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
+    CORE_I2C_DIAG_REASON_HAL_TRANSFER,
+    CORE_I2C_DIAG_REASON_DMA_START,
+    CORE_I2C_DIAG_REASON_DMA_WAIT,
+    CORE_I2C_DIAG_REASON_DMA_RECOVERY
+} core_i2c_diagnostic_reason_t;
+
+typedef struct
+{
+    uint32_t event_sequence;
+    uint32_t success_count;
+    uint32_t failure_count;
+    uint32_t mutex_timeout_count;
+    uint32_t mutex_release_failure_count;
+    uint32_t hal_busy_count;
+    uint32_t hal_timeout_count;
+    uint32_t hal_error_count;
+    uint32_t dma_start_failure_count;
+    uint32_t dma_wait_timeout_count;
+    uint32_t recovery_attempt_count;
+    uint32_t recovery_failure_count;
+    uint32_t consecutive_failures;
+    uint32_t last_success_ms;
+    uint32_t last_failure_ms;
+    uint32_t hal_state;
+    uint32_t hal_error;
+    uintptr_t mutex_owner;
+    core_i2c_diagnostic_operation_t last_operation;
+    core_i2c_diagnostic_reason_t last_reason;
+    core_i2c_status_t last_core_status;
+    uint32_t last_hal_status;
+    uint32_t dma_state;
+    bool fault_active;
+} core_i2c_diagnostic_t;
+#endif
 
 //******************************** Defines **********************************//
 
@@ -135,6 +189,12 @@ core_i2c_status_t core_i2c_mem_read_dma(
     uint8_t *p_data,
     uint16_t data_size,
     uint32_t timeout_ms);
+
+#ifdef I2C_DIAGNOSTIC_TEST
+bool core_i2c_get_diagnostic(
+    core_i2c_bus_t bus,
+    core_i2c_diagnostic_t *p_diagnostic);
+#endif
 
 //******************************** Declaring ********************************//
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 import math
+from pathlib import Path
 import socket
 import sys
 import threading
@@ -19,6 +21,7 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -27,6 +30,7 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QProgressBar,
     QRadioButton,
     QSpinBox,
     QStackedWidget,
@@ -42,20 +46,30 @@ from serial.tools import list_ports
 from auv_protocol import (
     FLAG_ARMED,
     FLAG_ESTOP,
-    MESSAGE_TYPE_PARAMETER_RESPONSE,
-    PARAMETER_GET,
-    PARAMETER_SET,
-    PARAMETER_STATUS_NAMES,
-    PARAMETER_STATUS_OK,
     PID_FIELD_NAMES,
     PID_LOOP_NAMES,
+    AtLine,
     ControlCommand,
-    FrameStreamDecoder,
+    MixedStreamDecoder,
     PidConfig,
     build_control_frame,
-    build_parameter_get_frame,
-    build_parameter_set_frame,
-    decode_parameter_response,
+    build_motor_query_command,
+    build_motor_set_command,
+    build_motor_stop_command,
+    build_pid_get_all_command,
+    build_pid_get_loop_command,
+    build_pid_set_command,
+    build_sensor_query_command,
+    parse_pid_loop_line,
+    parse_motor_line,
+    parse_sensor_line,
+)
+from send_firmware_ymodem import (
+    DEFAULT_FIRMWARE,
+    TcpByteStream,
+    prepare_bootloader,
+    read_validated_firmware,
+    send_firmware,
 )
 BG = "#F3F5F6"
 PANEL = "#FFFFFF"
@@ -94,10 +108,22 @@ PID_TABLE_HEADERS = (
 PID_FIELD_DISPLAY_NAMES = PID_TABLE_HEADERS[1:]
 
 SEND_PERIOD_S = 0.040
+PID_REQUEST_TIMEOUT_S = 2.0
+MOTOR_REQUEST_TIMEOUT_S = 2.0
+MOTOR_KEEPALIVE_PERIOD_S = 5.0
+SENSOR_REQUEST_TIMEOUT_S = 2.0
 DEFAULT_SERIAL_PORT = "COM4"
-DEFAULT_HOST = "192.168.1.12"
+DEFAULT_HOST = "192.168.3.7"
 DEFAULT_PORT = 8887
-DEFAULT_BAUD = 460800
+DEFAULT_BAUD = 230400
+
+
+@dataclass(frozen=True)
+class PidAtRequest:
+    operation: str
+    loop: int
+    field: int
+    command: bytes
 
 
 class TcpTransport:
@@ -181,6 +207,11 @@ QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{
     border-radius: 3px; padding: 0 7px;
 }}
 QRadioButton, QCheckBox {{ spacing: 6px; }}
+QProgressBar {{
+    min-height: 20px; border: 1px solid {BORDER}; border-radius: 3px;
+    background: white; text-align: center;
+}}
+QProgressBar::chunk {{ background: {GREEN}; }}
 QTextEdit {{
     background: #F7F9FA; border: 1px solid {BORDER};
     font-family: Consolas; font-size: 12px;
@@ -249,8 +280,12 @@ class AxisScope(QWidget):
 class LinkSignals(QObject):
     connected = pyqtSignal(object, object)
     failed = pyqtSignal(str)
-    frame_received = pyqtSignal(object, object)
+    stream_event_received = pyqtSignal(object, object)
     receive_failed = pyqtSignal(object, str)
+    firmware_status = pyqtSignal(str)
+    firmware_progress = pyqtSignal(int, int)
+    firmware_finished = pyqtSignal(str)
+    firmware_failed = pyqtSignal(str)
 
 
 class AuvStationWindow(QMainWindow):
@@ -271,6 +306,21 @@ class AuvStationWindow(QMainWindow):
                                  "lb": False, "rb": False}
         self.send_times = deque(maxlen=80)
         self.parameter_requests = deque()
+        self.pending_parameter_request = None
+        self.pending_parameter_deadline = 0.0
+        self.pending_pid_loops_received = set()
+        self.parameter_batch_label = ""
+        self.motor_speed_spins = []
+        self.motor_test_active = False
+        self.motor_command_speeds = (0,) * 8
+        self.motor_pending_operation = None
+        self.motor_pending_deadline = 0.0
+        self.motor_query_received = False
+        self.next_motor_keepalive = 0.0
+        self.sensor_pending = False
+        self.sensor_pending_deadline = 0.0
+        self.sensor_response_received = False
+        self.firmware_active = False
         self.joystick_count = 0
         self.next_joystick_poll = 0.0
         self.axis_spins = {}
@@ -278,8 +328,14 @@ class AuvStationWindow(QMainWindow):
         self.link_signals = LinkSignals()
         self.link_signals.connected.connect(self._connected)
         self.link_signals.failed.connect(self._connect_failed)
-        self.link_signals.frame_received.connect(self._frame_received)
+        self.link_signals.stream_event_received.connect(
+            self._stream_event_received)
         self.link_signals.receive_failed.connect(self._receive_failed)
+        self.link_signals.firmware_status.connect(self._firmware_status)
+        self.link_signals.firmware_progress.connect(self._firmware_progress)
+        self.link_signals.firmware_finished.connect(
+            self._firmware_finished)
+        self.link_signals.firmware_failed.connect(self._firmware_failed)
 
         self._build_ui()
         pygame.init()
@@ -290,9 +346,6 @@ class AuvStationWindow(QMainWindow):
         self.control_timer = QTimer(self)
         self.control_timer.timeout.connect(self._control_tick)
         self.control_timer.start(round(SEND_PERIOD_S * 1000))
-        self.parameter_timer = QTimer(self)
-        self.parameter_timer.timeout.connect(self._auto_query_pid)
-        self.parameter_timer.start(2000)
         self.log("地面站已启动，默认保持锁定")
         if smoke_test:
             QTimer.singleShot(3000, self.close)
@@ -341,7 +394,7 @@ class AuvStationWindow(QMainWindow):
         link_layout.addWidget(self._section("通信链路"))
         self.serial_radio = QRadioButton("串口")
         self.tcp_radio = QRadioButton("TCP")
-        self.serial_radio.setChecked(True)
+        self.tcp_radio.setChecked(True)
         self.link_mode_group = QButtonGroup(self)
         self.link_mode_group.addButton(self.serial_radio, 0)
         self.link_mode_group.addButton(self.tcp_radio, 1)
@@ -376,12 +429,22 @@ class AuvStationWindow(QMainWindow):
         tcp_layout.addStretch()
         self.link_stack.addWidget(serial_page)
         self.link_stack.addWidget(tcp_page)
+        self.link_stack.setCurrentIndex(1)
         link_layout.addWidget(self.link_stack, 1)
 
         self.connect_button = QPushButton("连接")
         self.connect_button.setObjectName("connect")
         self.connect_button.clicked.connect(self.toggle_connection)
         link_layout.addWidget(self.connect_button)
+        self.firmware_button = QPushButton("固件升级")
+        self.firmware_button.clicked.connect(self.start_firmware_upgrade)
+        link_layout.addWidget(self.firmware_button)
+        self.firmware_progress = QProgressBar()
+        self.firmware_progress.setRange(0, 100)
+        self.firmware_progress.setValue(0)
+        self.firmware_progress.setFixedWidth(150)
+        self.firmware_progress.hide()
+        link_layout.addWidget(self.firmware_progress)
         page.addWidget(link_panel)
 
         self.main_tabs = QTabWidget()
@@ -483,6 +546,8 @@ class AuvStationWindow(QMainWindow):
         control_tab_layout.addLayout(body, 1)
         self.main_tabs.addTab(control_tab, "运行控制")
         self.main_tabs.addTab(self._build_pid_page(), "PID 参数")
+        self.main_tabs.addTab(self._build_sensor_page(), "传感器")
+        self.main_tabs.addTab(self._build_motor_page(), "电机测试")
         page.addWidget(self.main_tabs, 1)
 
         log_panel = self._panel()
@@ -514,13 +579,10 @@ class AuvStationWindow(QMainWindow):
         write_selected = QPushButton("写入选中环")
         write_selected.setObjectName("connect")
         write_selected.clicked.connect(self.write_selected_pid)
-        self.pid_auto_refresh = QCheckBox("自动刷新")
-        self.pid_auto_refresh.setChecked(False)
         actions.addWidget(query_all)
         actions.addWidget(query_selected)
         actions.addWidget(write_selected)
         actions.addStretch()
-        actions.addWidget(self.pid_auto_refresh)
         layout.addLayout(actions)
 
         headers = PID_TABLE_HEADERS
@@ -542,6 +604,105 @@ class AuvStationWindow(QMainWindow):
         self.pid_status = self._muted("尚未读取控制器参数")
         layout.addWidget(self.pid_status)
         QTimer.singleShot(0, self._resize_pid_table)
+        return widget
+
+    def _build_motor_page(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 8, 0, 0)
+
+        actions = QHBoxLayout()
+        apply_button = QPushButton("应用 8 路输出")
+        apply_button.setObjectName("connect")
+        apply_button.clicked.connect(self.apply_motor_test)
+        query_button = QPushButton("查询当前输出")
+        query_button.clicked.connect(self.query_motor_test)
+        stop_button = QPushButton("全部停止")
+        stop_button.setObjectName("estop")
+        stop_button.clicked.connect(self.stop_motor_test)
+        actions.addWidget(apply_button)
+        actions.addWidget(query_button)
+        actions.addStretch()
+        actions.addWidget(stop_button)
+        layout.addLayout(actions)
+
+        motor_names = (
+            ("H1", "PA6 / TIM3_CH1"),
+            ("H2", "PA7 / TIM3_CH2"),
+            ("H3", "PB0 / TIM3_CH3"),
+            ("H4", "PB1 / TIM3_CH4"),
+            ("V1", "PD12 / TIM4_CH1"),
+            ("V2", "PD13 / TIM4_CH2"),
+            ("V3", "PD14 / TIM4_CH3"),
+            ("V4", "PD15 / TIM4_CH4"),
+        )
+        self.motor_table = QTableWidget(8, 3)
+        self.motor_table.setHorizontalHeaderLabels(
+            ("推进器", "PWM 通道", "速度 (-1000...1000)"))
+        self.motor_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.motor_table.verticalHeader().setVisible(False)
+        self.motor_table.horizontalHeader().setStretchLastSection(True)
+        for row, (name, channel) in enumerate(motor_names):
+            motor_item = QTableWidgetItem(f"{row + 1} / {name}")
+            motor_item.setFlags(motor_item.flags() & ~Qt.ItemIsEditable)
+            channel_item = QTableWidgetItem(channel)
+            channel_item.setFlags(channel_item.flags() & ~Qt.ItemIsEditable)
+            speed_spin = QSpinBox()
+            speed_spin.setRange(-1000, 1000)
+            speed_spin.setSingleStep(10)
+            speed_spin.setValue(0)
+            self.motor_table.setItem(row, 0, motor_item)
+            self.motor_table.setItem(row, 1, channel_item)
+            self.motor_table.setCellWidget(row, 2, speed_spin)
+            self.motor_table.setRowHeight(row, 42)
+            self.motor_speed_spins.append(speed_spin)
+        self.motor_table.setColumnWidth(0, 150)
+        self.motor_table.setColumnWidth(1, 240)
+        layout.addWidget(self.motor_table, 1)
+        self.motor_status = self._muted("全部推进器已停止")
+        layout.addWidget(self.motor_status)
+        return widget
+
+    def _build_sensor_page(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 8, 0, 0)
+
+        actions = QHBoxLayout()
+        query_button = QPushButton("查询传感器")
+        query_button.setObjectName("connect")
+        query_button.clicked.connect(self.query_sensor)
+        actions.addWidget(query_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        rows = (
+            ("有效状态", "--"),
+            ("温度", "--"),
+            ("深度", "--"),
+            ("横滚角 Roll", "--"),
+            ("俯仰角 Pitch", "--"),
+            ("偏航角 Yaw", "--"),
+        )
+        self.sensor_table = QTableWidget(len(rows), 2)
+        self.sensor_table.setHorizontalHeaderLabels(("数据项", "当前值"))
+        self.sensor_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.sensor_table.verticalHeader().setVisible(False)
+        self.sensor_table.horizontalHeader().setStretchLastSection(True)
+        self.sensor_value_items = []
+        for row, (name, value) in enumerate(rows):
+            name_item = QTableWidgetItem(name)
+            value_item = QTableWidgetItem(value)
+            name_item.setFlags(name_item.flags() & ~Qt.ItemIsEditable)
+            value_item.setFlags(value_item.flags() & ~Qt.ItemIsEditable)
+            self.sensor_table.setItem(row, 0, name_item)
+            self.sensor_table.setItem(row, 1, value_item)
+            self.sensor_table.setRowHeight(row, 44)
+            self.sensor_value_items.append(value_item)
+        self.sensor_table.setColumnWidth(0, 260)
+        layout.addWidget(self.sensor_table, 1)
+        self.sensor_status = self._muted("尚未查询传感器")
+        layout.addWidget(self.sensor_status)
         return widget
 
     def _resize_pid_table(self) -> None:
@@ -577,12 +738,377 @@ class AuvStationWindow(QMainWindow):
     def log(self, message: str) -> None:
         self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {message}")
 
+    def query_sensor(self) -> None:
+        if self.transport is None:
+            self.log("传感器查询失败：通信链路未连接")
+            return
+        if self.firmware_active:
+            self.log("传感器查询失败：正在进行固件升级")
+            return
+        if (self.pending_parameter_request is not None or
+                self.parameter_requests):
+            self.log("传感器查询失败：PID 参数操作尚未完成")
+            return
+        if (self.motor_test_active or
+                self.motor_pending_operation is not None):
+            self.log("传感器查询失败：请先停止电机测试")
+            return
+        if self.sensor_pending:
+            self.log("传感器查询失败：上一条查询尚未完成")
+            return
+        try:
+            self.transport.send(build_sensor_query_command())
+        except Exception as exc:
+            self.log(f"传感器查询发送失败：{exc}")
+            self.disconnect()
+            return
+        self.sensor_pending = True
+        self.sensor_pending_deadline = (
+            time.monotonic() + SENSOR_REQUEST_TIMEOUT_S)
+        self.sensor_response_received = False
+        self.sensor_status.setText("正在查询传感器...")
+
+    def _handle_sensor_at_line(self, line: str) -> bool:
+        if not self.sensor_pending:
+            return False
+        if line.startswith("+SENSOR:"):
+            try:
+                snapshot = parse_sensor_line(line)
+            except ValueError as exc:
+                self._sensor_request_failed(str(exc))
+                return True
+            depth_valid = bool(snapshot.valid_flags & 0x01)
+            imu_valid = bool(snapshot.valid_flags & 0x02)
+            values = (
+                f"深度传感器={'有效' if depth_valid else '无效'}，"
+                f"IMU={'有效' if imu_valid else '无效'}",
+                (f"{snapshot.temperature_centi_c / 100.0:.2f} °C"
+                 if depth_valid else "--"),
+                (f"{snapshot.depth_mm} mm  "
+                 f"({snapshot.depth_mm / 1000.0:.3f} m)"
+                 if depth_valid else "--"),
+                (f"{snapshot.roll_cdeg / 100.0:.2f}°"
+                 if imu_valid else "--"),
+                (f"{snapshot.pitch_cdeg / 100.0:.2f}°"
+                 if imu_valid else "--"),
+                (f"{snapshot.yaw_cdeg / 100.0:.2f}°"
+                 if imu_valid else "--"),
+            )
+            for item, value in zip(self.sensor_value_items, values):
+                item.setText(value)
+            self.sensor_response_received = True
+            return True
+        if line == "OK":
+            if not self.sensor_response_received:
+                self._sensor_request_failed("传感器应答不完整")
+                return True
+            self.sensor_pending = False
+            self.sensor_pending_deadline = 0.0
+            self.sensor_response_received = False
+            self.sensor_status.setText("传感器查询完成")
+            self.log("传感器查询完成")
+            return True
+        if line.startswith("ERROR:"):
+            self._sensor_request_failed(line)
+            return True
+        return False
+
+    def _sensor_request_failed(self, reason: str) -> None:
+        self.sensor_pending = False
+        self.sensor_pending_deadline = 0.0
+        self.sensor_response_received = False
+        self.sensor_status.setText(f"传感器查询失败：{reason}")
+        self.log(f"传感器查询失败：{reason}")
+
+    def _sensor_tick(self, now: float) -> None:
+        if self.sensor_pending and now >= self.sensor_pending_deadline:
+            self._sensor_request_failed("等待 AT 应答超时")
+
+    def _motor_link_ready(self) -> bool:
+        if self.transport is None:
+            self.log("电机测试失败：通信链路未连接")
+            return False
+        if self.firmware_active:
+            self.log("电机测试失败：正在进行固件升级")
+            return False
+        if self.armed:
+            self.log("拒绝电机测试：请先锁定控制器")
+            return False
+        if (self.pending_parameter_request is not None or
+                self.parameter_requests):
+            self.log("电机测试失败：PID 参数操作尚未完成")
+            return False
+        if self.motor_pending_operation is not None:
+            self.log("电机测试失败：上一条电机指令尚未完成")
+            return False
+        if self.sensor_pending:
+            self.log("电机测试失败：传感器查询尚未完成")
+            return False
+        return True
+
+    def apply_motor_test(self) -> None:
+        if not self._motor_link_ready():
+            return
+        speeds = tuple(spin.value() for spin in self.motor_speed_spins)
+        if any(speeds) and not self.motor_test_active:
+            answer = QMessageBox.question(
+                self,
+                "确认电机测试",
+                "将直接驱动选定推进器。确认船体已固定且人员远离螺旋桨。",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        self.motor_command_speeds = speeds
+        self._send_motor_request("set", build_motor_set_command(speeds))
+
+    def query_motor_test(self) -> None:
+        if not self._motor_link_ready():
+            return
+        self._send_motor_request("query", build_motor_query_command())
+
+    def stop_motor_test(self) -> None:
+        if self.transport is None:
+            self.motor_test_active = False
+            self.motor_command_speeds = (0,) * 8
+            self.motor_status.setText("全部推进器已停止")
+            for spin in self.motor_speed_spins:
+                spin.setValue(0)
+            return
+        self.parameter_requests.clear()
+        self.pending_parameter_request = None
+        self.pending_parameter_deadline = 0.0
+        self.pending_pid_loops_received.clear()
+        self.parameter_batch_label = ""
+        self.sensor_pending = False
+        self.sensor_pending_deadline = 0.0
+        self.sensor_response_received = False
+        self.motor_pending_operation = None
+        self.motor_query_received = False
+        self.motor_command_speeds = (0,) * 8
+        self._send_motor_request("stop", build_motor_stop_command())
+
+    def _send_motor_request(self, operation: str, command: bytes) -> None:
+        if self.transport is None:
+            return
+        try:
+            self.transport.send(command)
+        except Exception as exc:
+            self.log(f"电机指令发送失败：{exc}")
+            self.disconnect()
+            return
+        self.motor_pending_operation = operation
+        self.motor_pending_deadline = (
+            time.monotonic() + MOTOR_REQUEST_TIMEOUT_S)
+        self.motor_query_received = False
+        if operation not in ("keepalive", "query"):
+            self.motor_status.setText("等待电机应答...")
+
+    def _motor_request_failed(self, reason: str) -> None:
+        self.log(f"电机测试失败：{reason}")
+        if self.transport is not None:
+            try:
+                self.transport.send(build_motor_stop_command())
+            except Exception:
+                pass
+        self.motor_pending_operation = None
+        self.motor_pending_deadline = 0.0
+        self.motor_query_received = False
+        self.motor_test_active = False
+        self.motor_command_speeds = (0,) * 8
+        for spin in self.motor_speed_spins:
+            spin.setValue(0)
+        self.motor_status.setText(f"电机测试失败：{reason}")
+
+    def _handle_motor_at_line(self, line: str) -> bool:
+        operation = self.motor_pending_operation
+        if operation is None:
+            return False
+        if line.startswith("+MOTOR:"):
+            if operation != "query":
+                self._motor_request_failed("收到意外的电机状态")
+                return True
+            try:
+                speeds = parse_motor_line(line)
+            except ValueError as exc:
+                self._motor_request_failed(str(exc))
+                return True
+            self.motor_command_speeds = speeds
+            for spin, speed in zip(self.motor_speed_spins, speeds):
+                spin.setValue(speed)
+            self.motor_query_received = True
+            return True
+        if line == "OK":
+            if operation == "query" and not self.motor_query_received:
+                self._motor_request_failed("电机查询应答不完整")
+                return True
+            if operation == "stop":
+                self.motor_command_speeds = (0,) * 8
+                for spin in self.motor_speed_spins:
+                    spin.setValue(0)
+            self.motor_test_active = any(self.motor_command_speeds)
+            self.motor_pending_operation = None
+            self.motor_pending_deadline = 0.0
+            self.motor_query_received = False
+            self.next_motor_keepalive = (
+                time.monotonic() + MOTOR_KEEPALIVE_PERIOD_S)
+            if operation != "keepalive":
+                state = "运行中" if self.motor_test_active else "全部已停止"
+                self.motor_status.setText(f"电机测试{state}")
+                self.log(f"电机测试{state}")
+            return True
+        if line.startswith("ERROR:"):
+            self._motor_request_failed(line)
+            return True
+        return False
+
+    def _motor_tick(self, now: float) -> None:
+        if (self.motor_pending_operation is not None and
+                now >= self.motor_pending_deadline):
+            self._motor_request_failed("等待 AT 应答超时")
+            return
+        if (self.motor_test_active and
+                self.motor_pending_operation is None and
+                self.pending_parameter_request is None and
+                not self.parameter_requests and
+                not self.sensor_pending and
+                now >= self.next_motor_keepalive):
+            self._send_motor_request(
+                "keepalive",
+                build_motor_set_command(self.motor_command_speeds),
+            )
+
+    def start_firmware_upgrade(self) -> None:
+        if self.firmware_active:
+            return
+        if not self.tcp_radio.isChecked():
+            QMessageBox.warning(self, "固件升级", "固件升级仅支持 TCP 链路")
+            return
+        if self.armed:
+            QMessageBox.warning(self, "固件升级", "请先锁定控制器")
+            return
+        try:
+            host = self.host_edit.text().strip()
+            port = int(self.port_edit.text())
+            if not host or not 1 <= port <= 65535:
+                raise ValueError("TCP 地址或端口无效")
+        except ValueError as exc:
+            QMessageBox.warning(self, "固件升级", str(exc))
+            return
+
+        default_path = str(DEFAULT_FIRMWARE)
+        firmware_name, _filter = QFileDialog.getOpenFileName(
+            self,
+            "选择 APP 固件",
+            default_path,
+            "STM32 APP 固件 (*.bin)",
+        )
+        if not firmware_name:
+            return
+        firmware = Path(firmware_name)
+        try:
+            image = read_validated_firmware(firmware)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "固件无效", str(exc))
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "确认固件升级",
+            f"将通过 Bootloader 下载：\n{firmware.name}\n"
+            f"大小：{len(image)} 字节\n\n升级期间不要断电或关闭地面站。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        if self.transport is not None:
+            self.disconnect()
+        self.firmware_active = True
+        self.connect_button.setEnabled(False)
+        self.firmware_button.setEnabled(False)
+        self.firmware_button.setText("升级中...")
+        self.firmware_progress.setValue(0)
+        self.firmware_progress.show()
+        self.link_status.setText("固件升级中")
+        self.log(f"开始固件升级：{firmware.name}")
+
+        threading.Thread(
+            target=self._firmware_upgrade_worker,
+            args=(host, port, firmware),
+            daemon=True,
+        ).start()
+
+    def _firmware_upgrade_worker(
+        self,
+        host: str,
+        port: int,
+        firmware: Path,
+    ) -> None:
+        stream = None
+        try:
+            self.link_signals.firmware_status.emit("正在连接升级链路")
+            stream = TcpByteStream(host, port, 5.0)
+            self.link_signals.firmware_status.emit("正在请求 Bootloader")
+            crc_request_received = prepare_bootloader(stream)
+            send_firmware(
+                stream,
+                firmware,
+                progress=lambda sent, total:
+                    self.link_signals.firmware_progress.emit(sent, total),
+                status=self.link_signals.firmware_status.emit,
+                crc_request_received=crc_request_received,
+            )
+            self.link_signals.firmware_finished.emit(firmware.name)
+        except Exception as exc:
+            self.link_signals.firmware_failed.emit(str(exc))
+        finally:
+            if stream is not None:
+                stream.close()
+
+    def _firmware_status(self, status: str) -> None:
+        self.link_status.setText(status)
+        self.log(status)
+
+    def _firmware_progress(self, sent: int, total: int) -> None:
+        percent = 0 if total <= 0 else min(100, sent * 100 // total)
+        self.firmware_progress.setValue(percent)
+        self.link_status.setText(f"固件升级 {percent}%")
+
+    def _finish_firmware_ui(self) -> None:
+        self.firmware_active = False
+        self.connect_button.setEnabled(True)
+        self.firmware_button.setEnabled(True)
+        self.firmware_button.setText("固件升级")
+        self.link_status.setText("链路断开")
+
+    def _firmware_finished(self, firmware_name: str) -> None:
+        self.firmware_progress.setValue(100)
+        self.log(f"固件升级完成：{firmware_name}，设备正在复位")
+        self._finish_firmware_ui()
+        QMessageBox.information(
+            self,
+            "固件升级完成",
+            "固件已发送完成，设备正在复位进入 APP。",
+        )
+
+    def _firmware_failed(self, error: str) -> None:
+        self.log(f"固件升级失败：{error}")
+        self._finish_firmware_ui()
+        QMessageBox.critical(self, "固件升级失败", error)
+
     def query_all_pid(self) -> None:
         if not self._parameter_link_ready():
             return
-        self.parameter_requests.clear()
-        self.parameter_requests.extend((PARAMETER_GET, loop, None)
-                                       for loop in range(len(PID_LOOP_NAMES)))
+        self.parameter_requests.append(PidAtRequest(
+            "get_all",
+            -1,
+            -1,
+            build_pid_get_all_command(),
+        ))
+        self.parameter_batch_label = "全部 PID 参数查询"
         self.pid_status.setText("正在查询 9 个 PID 环...")
 
     def query_selected_pid(self) -> None:
@@ -592,7 +1118,13 @@ class AuvStationWindow(QMainWindow):
         if row < 0:
             self.log("请先选择一个 PID 环")
             return
-        self.parameter_requests.append((PARAMETER_GET, row, None))
+        self.parameter_requests.append(PidAtRequest(
+            "get_loop",
+            row,
+            -1,
+            build_pid_get_loop_command(row),
+        ))
+        self.parameter_batch_label = f"{PID_LOOP_DISPLAY_NAMES[row]} 查询"
         self.pid_status.setText(
             f"正在查询 {PID_LOOP_DISPLAY_NAMES[row]}...")
 
@@ -611,13 +1143,42 @@ class AuvStationWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "PID 参数", str(exc))
             return
-        self.parameter_requests.append((PARAMETER_SET, row, config))
+        for field, field_name in enumerate(PID_FIELD_NAMES):
+            value = getattr(config, field_name)
+            value_text = (f"0x{value:X}"
+                          if field_name == "improvements"
+                          else f"{value:.9g}")
+            self.parameter_requests.append(PidAtRequest(
+                "set",
+                row,
+                field,
+                build_pid_set_command(row, field, value_text),
+            ))
+        self.parameter_requests.append(PidAtRequest(
+            "get_loop",
+            row,
+            -1,
+            build_pid_get_loop_command(row),
+        ))
+        self.parameter_batch_label = (
+            f"{PID_LOOP_DISPLAY_NAMES[row]} 写入并回读")
         self.pid_status.setText(
             f"正在写入 {PID_LOOP_DISPLAY_NAMES[row]}...")
 
     def _parameter_link_ready(self) -> bool:
         if self.transport is None:
             self.log("参数操作失败：通信链路未连接")
+            return False
+        if (self.pending_parameter_request is not None or
+                self.parameter_requests):
+            self.log("参数操作失败：上一批 PID 操作尚未完成")
+            return False
+        if (self.motor_test_active or
+                self.motor_pending_operation is not None):
+            self.log("参数操作失败：请先停止电机测试")
+            return False
+        if self.sensor_pending:
+            self.log("参数操作失败：传感器查询尚未完成")
             return False
         return True
 
@@ -645,64 +1206,112 @@ class AuvStationWindow(QMainWindow):
     def _update_pid_row(self, loop: int, config: PidConfig) -> None:
         for index, field_name in enumerate(PID_FIELD_NAMES):
             value = getattr(config, field_name)
-            text = f"0x{value:X}" if field_name == "improvements" \
-                else f"{value:.7g}"
+            text = (f"0x{value:X}"
+                    if field_name == "improvements"
+                    else f"{value:.7g}")
             self.pid_table.item(loop, index + 1).setText(text)
 
-    def _auto_query_pid(self) -> None:
-        if (self.pid_auto_refresh.isChecked() and
-                self.transport is not None and
-                not self.parameter_requests):
-            self.parameter_requests.extend(
-                (PARAMETER_GET, loop, None)
-                for loop in range(len(PID_LOOP_NAMES)))
-
     def _send_next_parameter_request(self) -> None:
-        if self.transport is None or not self.parameter_requests:
+        if self.transport is None:
             return
-        operation, loop, config = self.parameter_requests.popleft()
-        if operation == PARAMETER_GET:
-            frame = build_parameter_get_frame(loop, self.sequence)
-        else:
-            frame = build_parameter_set_frame(loop, config, self.sequence)
-        self.transport.send(frame)
-        self.sequence = (self.sequence + 1) & 0xFFFF
+        if self.pending_parameter_request is not None:
+            if time.monotonic() >= self.pending_parameter_deadline:
+                self._fail_parameter_batch("等待 AT 应答超时")
+            return
+        if not self.parameter_requests:
+            return
+        request = self.parameter_requests.popleft()
+        self.transport.send(request.command)
+        self.pending_parameter_request = request
+        self.pending_parameter_deadline = (
+            time.monotonic() + PID_REQUEST_TIMEOUT_S)
+        self.pending_pid_loops_received.clear()
+
+    def _complete_parameter_request(self) -> None:
+        self.pending_parameter_request = None
+        self.pending_parameter_deadline = 0.0
+        self.pending_pid_loops_received.clear()
+        if not self.parameter_requests:
+            label = self.parameter_batch_label or "PID 参数操作"
+            self.pid_status.setText(f"{label}完成")
+            self.parameter_batch_label = ""
+
+    def _fail_parameter_batch(self, reason: str) -> None:
+        label = self.parameter_batch_label or "PID 参数操作"
+        self.parameter_requests.clear()
+        self.pending_parameter_request = None
+        self.pending_parameter_deadline = 0.0
+        self.pending_pid_loops_received.clear()
+        self.parameter_batch_label = ""
+        self.pid_status.setText(f"{label}失败：{reason}")
+        self.log(f"{label}失败：{reason}")
 
     def _receive_worker(self, transport) -> None:
-        decoder = FrameStreamDecoder()
+        decoder = MixedStreamDecoder()
         try:
             while self.transport is transport:
                 data = transport.receive()
                 if not data:
                     continue
-                for frame in decoder.feed(data):
-                    self.link_signals.frame_received.emit(transport, frame)
+                for event in decoder.feed(data):
+                    self.link_signals.stream_event_received.emit(
+                        transport, event)
         except Exception as exc:
             if self.transport is transport:
                 self.link_signals.receive_failed.emit(transport, str(exc))
 
-    def _frame_received(self, transport, frame) -> None:
+    def _stream_event_received(self, transport, event) -> None:
         if self.transport is not transport:
             return
-        if frame.message_type != MESSAGE_TYPE_PARAMETER_RESPONSE:
+        if not isinstance(event, AtLine):
             return
-        try:
-            response = decode_parameter_response(frame)
-        except ValueError as exc:
-            self.log(f"参数应答无效：{exc}")
+        self._at_line_received(event.text)
+
+    def _at_line_received(self, line: str) -> None:
+        if self._handle_sensor_at_line(line):
             return
-        loop_name = (PID_LOOP_DISPLAY_NAMES[response.loop]
-                     if 0 <= response.loop < len(PID_LOOP_NAMES)
-                     else f"LOOP {response.loop}")
-        if response.status != PARAMETER_STATUS_OK:
-            reason = PARAMETER_STATUS_NAMES.get(
-                response.status, f"未知状态 {response.status}")
-            self.pid_status.setText(f"{loop_name} 操作失败：{reason}")
-            self.log(f"PID {loop_name} 操作失败：{reason}")
+        if self._handle_motor_at_line(line):
             return
-        self._update_pid_row(response.loop, response.config)
-        action = "写入并回读" if response.operation == PARAMETER_SET else "读取"
-        self.pid_status.setText(f"{loop_name} {action}成功")
+        request = self.pending_parameter_request
+        if request is None:
+            return
+
+        if line.startswith("+PIDLOOP:"):
+            if request.operation not in ("get_loop", "get_all"):
+                self._fail_parameter_batch("写入请求收到意外 PID 数据")
+                return
+            try:
+                loop, config = parse_pid_loop_line(line)
+            except ValueError as exc:
+                self._fail_parameter_batch(str(exc))
+                return
+            if ((request.operation == "get_loop" and loop != request.loop) or
+                    loop in self.pending_pid_loops_received):
+                self._fail_parameter_batch("PID 应答与当前请求不匹配")
+                return
+            self._update_pid_row(loop, config)
+            self.pending_pid_loops_received.add(loop)
+            return
+
+        if line == "OK":
+            expected_loops = (
+                set(range(len(PID_LOOP_NAMES)))
+                if request.operation == "get_all"
+                else ({request.loop} if request.operation == "get_loop"
+                      else set())
+            )
+            if self.pending_pid_loops_received != expected_loops:
+                self._fail_parameter_batch("PID 查询返回的环数量不完整")
+                return
+            self._complete_parameter_request()
+            return
+
+        if line.startswith("ERROR:"):
+            self._fail_parameter_batch(line)
+            return
+
+        # Other AT output is unrelated to the active PID transaction.
+        return
 
     def _receive_failed(self, transport, error: str) -> None:
         if self.transport is transport:
@@ -809,7 +1418,6 @@ class AuvStationWindow(QMainWindow):
             args=(transport,),
             daemon=True,
         ).start()
-        self.query_all_pid()
 
     def _connect_failed(self, error: str) -> None:
         self.connecting = False
@@ -824,10 +1432,23 @@ class AuvStationWindow(QMainWindow):
         transport = self.transport
         self.transport = None
         self.parameter_requests.clear()
+        self.pending_parameter_request = None
+        self.pending_parameter_deadline = 0.0
+        self.pending_pid_loops_received.clear()
+        self.parameter_batch_label = ""
+        self.sensor_pending = False
+        self.sensor_pending_deadline = 0.0
+        self.sensor_response_received = False
+        self.motor_pending_operation = None
+        self.motor_pending_deadline = 0.0
+        self.motor_query_received = False
+        self.motor_test_active = False
+        self.motor_command_speeds = (0,) * 8
         self.armed = False
         self.estop = False
         if transport is not None:
             try:
+                transport.send(build_motor_stop_command())
                 for offset in range(3):
                     frame = build_control_frame(
                         ControlCommand(), (self.sequence + offset) & 0xFFFF)
@@ -850,6 +1471,10 @@ class AuvStationWindow(QMainWindow):
         if self.joystick is None:
             self.log("拒绝解锁：未检测到手柄")
             return
+        if (self.motor_test_active or
+                self.motor_pending_operation is not None):
+            self.log("拒绝解锁：请先停止电机测试")
+            return
         self.estop = False
         self.armed = True
         self._update_state()
@@ -864,6 +1489,18 @@ class AuvStationWindow(QMainWindow):
     def emergency_stop(self) -> None:
         self.armed = False
         self.estop = True
+        if self.transport is not None:
+            self.parameter_requests.clear()
+            self.pending_parameter_request = None
+            self.pending_parameter_deadline = 0.0
+            self.pending_pid_loops_received.clear()
+            self.parameter_batch_label = ""
+            self.sensor_pending = False
+            self.sensor_pending_deadline = 0.0
+            self.sensor_response_received = False
+            self.motor_pending_operation = None
+            self.motor_command_speeds = (0,) * 8
+            self._send_motor_request("stop", build_motor_stop_command())
         self._update_state()
         self.log("急停已触发；重新解锁可清除急停")
 
@@ -946,6 +1583,8 @@ class AuvStationWindow(QMainWindow):
                 self.transport.send(build_control_frame(command, self.sequence))
                 self.sequence = (self.sequence + 1) & 0xFFFF
                 self._send_next_parameter_request()
+                self._motor_tick(time.monotonic())
+                self._sensor_tick(time.monotonic())
                 self.send_times.append(time.monotonic())
             except Exception as exc:
                 self.log(f"发送失败：{exc}")
@@ -957,8 +1596,15 @@ class AuvStationWindow(QMainWindow):
         self.sequence_label.setText(f"SEQ {self.sequence}")
 
     def closeEvent(self, event) -> None:
+        if self.firmware_active:
+            QMessageBox.warning(
+                self,
+                "固件升级中",
+                "固件传输尚未完成，当前不能关闭地面站。",
+            )
+            event.ignore()
+            return
         self.control_timer.stop()
-        self.parameter_timer.stop()
         self.disconnect()
         if self.joystick is not None:
             self.joystick.quit()

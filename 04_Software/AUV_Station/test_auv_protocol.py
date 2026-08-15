@@ -2,21 +2,25 @@ import unittest
 
 from auv_protocol import (
     FLAG_ARMED,
-    MESSAGE_TYPE_PARAMETER_REQUEST,
-    MESSAGE_TYPE_PARAMETER_RESPONSE,
-    PARAMETER_GET,
-    PARAMETER_SET,
-    PARAMETER_STATUS_OK,
+    AtLine,
+    BinaryFrame,
     ControlCommand,
-    FrameStreamDecoder,
+    MixedStreamDecoder,
     PidConfig,
+    SensorSnapshot,
     build_control_frame,
-    build_frame,
-    build_parameter_get_frame,
-    build_parameter_set_frame,
+    build_motor_query_command,
+    build_motor_set_command,
+    build_motor_stop_command,
+    build_pid_get_all_command,
+    build_pid_get_loop_command,
+    build_pid_set_command,
+    build_sensor_query_command,
     crc16_ccitt,
     decode_control_frame,
-    decode_parameter_response,
+    parse_pid_loop_line,
+    parse_motor_line,
+    parse_sensor_line,
 )
 from auv_station_gui import scale_axis
 
@@ -48,59 +52,73 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_control_frame(ControlCommand(gear=3), 0)
 
-    def test_parameter_get_frame(self):
-        frame = build_parameter_get_frame(8, 0x1234)
-        decoded = FrameStreamDecoder().feed(frame)
-        self.assertEqual(len(decoded), 1)
-        self.assertEqual(decoded[0].message_type,
-                         MESSAGE_TYPE_PARAMETER_REQUEST)
-        self.assertEqual(decoded[0].sequence, 0x1234)
-        self.assertEqual(decoded[0].payload, bytes((PARAMETER_GET, 8)))
-
-    def test_parameter_set_and_success_response(self):
-        config = PidConfig(
-            kp=1.25,
-            ki=0.5,
-            kd=0.125,
-            max_output=800.0,
-            dead_band=0.2,
-            improvements=0x51,
-            integral_limit=300.0,
-            coefficient_a=4.0,
-            coefficient_b=1.0,
-            output_lpf_rc=0.02,
-            derivative_lpf_rc=0.03,
+    def test_pid_batch_query_commands(self):
+        self.assertEqual(build_pid_get_all_command(), b"AT+PIDGET?\r\n")
+        self.assertEqual(
+            build_pid_get_loop_command(8),
+            b"AT+PIDGET=YAW_RATE\r\n",
         )
-        request = FrameStreamDecoder().feed(
-            build_parameter_set_frame(4, config, 7)
-        )[0]
-        self.assertEqual(request.payload[:2], bytes((PARAMETER_SET, 4)))
-        self.assertEqual(len(request.payload), 46)
-
-        response_frame = build_frame(
-            MESSAGE_TYPE_PARAMETER_RESPONSE,
-            7,
-            bytes((PARAMETER_STATUS_OK, PARAMETER_SET, 4)) +
-            request.payload[2:],
+        self.assertEqual(
+            build_pid_set_command(4, 0, "1.25"),
+            b"AT+PIDSET=ROLL_RATE,KP,1.25\r\n",
         )
-        response_binary = FrameStreamDecoder().feed(response_frame)[0]
-        response = decode_parameter_response(response_binary)
-        self.assertEqual(response.loop, 4)
-        self.assertEqual(response.operation, PARAMETER_SET)
-        self.assertEqual(response.config.improvements, config.improvements)
-        for field in ("kp", "ki", "kd", "max_output", "dead_band",
-                      "integral_limit", "coefficient_a", "coefficient_b",
-                      "output_lpf_rc", "derivative_lpf_rc"):
-            self.assertAlmostEqual(
-                getattr(response.config, field), getattr(config, field), places=6)
 
-    def test_stream_decoder_handles_noise_and_split_frames(self):
-        frame = build_parameter_get_frame(2, 9)
-        decoder = FrameStreamDecoder()
-        self.assertEqual(decoder.feed(b"OK\r\n" + frame[:5]), [])
-        decoded = decoder.feed(frame[5:])
-        self.assertEqual(len(decoded), 1)
-        self.assertEqual(decoded[0].sequence, 9)
+    def test_pid_loop_response(self):
+        loop, config = parse_pid_loop_line(
+            "+PIDLOOP:ROLL_RATE,1.25,0.5,0.125,800,0.2,0x51,"
+            "300,4,1,0.02,0.03"
+        )
+        self.assertEqual(loop, 4)
+        self.assertEqual(config.improvements, 0x51)
+        self.assertAlmostEqual(config.kp, 1.25)
+        self.assertAlmostEqual(config.derivative_lpf_rc, 0.03)
+
+    def test_motor_at_commands_and_response(self):
+        speeds = (-1000, -500, 0, 100, 250, 500, 750, 1000)
+        self.assertEqual(
+            build_motor_set_command(speeds),
+            b"AT+MOTOR=1,-1000,2,-500,3,0,4,100,5,250,6,500,"
+            b"7,750,8,1000\r\n",
+        )
+        self.assertEqual(build_motor_query_command(), b"AT+MOTOR?\r\n")
+        self.assertEqual(build_motor_stop_command(), b"AT+MSTOP\r\n")
+        self.assertEqual(
+            parse_motor_line("+MOTOR:-1000,-500,0,100,250,500,750,1000"),
+            speeds,
+        )
+        with self.assertRaises(ValueError):
+            build_motor_set_command((0,) * 7)
+
+    def test_sensor_query_and_response(self):
+        self.assertEqual(build_sensor_query_command(), b"AT+SENSOR?\r\n")
+        self.assertEqual(
+            parse_sensor_line(
+                "+SENSOR:VALID=3,TEMP=2868,DEPTH=31,"
+                "ROLL=-211,PITCH=-438,YAW=-9996"
+            ),
+            SensorSnapshot(3, 2868, 31, -211, -438, -9996),
+        )
+        with self.assertRaises(ValueError):
+            parse_sensor_line("+SENSOR:VALID=4,TEMP=0,DEPTH=0,ROLL=0,PITCH=0,YAW=0")
+
+    def test_mixed_stream_decoder_preserves_binary_and_at_order(self):
+        frame = build_control_frame(ControlCommand(rx=300), 9)
+        decoder = MixedStreamDecoder()
+        self.assertEqual(decoder.feed(b"OK\r"), [])
+        first = decoder.feed(b"\n" + frame[:5])
+        self.assertEqual(first, [AtLine("OK")])
+        second = decoder.feed(frame[5:] + b"+PIDLOOP:YAW_RATE,1,2")
+        self.assertEqual(len(second), 1)
+        self.assertIsInstance(second[0], BinaryFrame)
+        self.assertEqual(second[0].sequence, 9)
+        third = decoder.feed(b",3,4,5,0x6,7,8,9,10,11\r\nOK\r\n")
+        self.assertEqual(
+            third,
+            [
+                AtLine("+PIDLOOP:YAW_RATE,1,2,3,4,5,0x6,7,8,9,10,11"),
+                AtLine("OK"),
+            ],
+        )
 
     def test_axis_deadzone_and_inversion(self):
         self.assertEqual(scale_axis(0.05, False, 0.08), 0)

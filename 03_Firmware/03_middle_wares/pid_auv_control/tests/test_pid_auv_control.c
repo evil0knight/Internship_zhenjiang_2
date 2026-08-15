@@ -457,8 +457,6 @@ static void test_control_default_config(void)
     assert(PID_AUV_CONTROL_STICK_DEAD_BAND == config.stick_deadband);
     assert(PID_AUV_CONTROL_HORIZONTAL_OUTPUT_LIMIT ==
            config.horizontal_output_limit);
-    assert(PID_AUV_CONTROL_HORIZONTAL_SLEW_RATE ==
-           config.horizontal_slew_rate);
     assert(PID_AUV_CONTROL_MANUAL_HEAVE_OUTPUT_LIMIT ==
            config.manual_heave_output_limit);
     assert(PID_AUV_CONTROL_VERTICAL_VELOCITY_LIMIT ==
@@ -985,6 +983,52 @@ static void test_pure_control_manual_and_stop_states(void)
     assert(!control.armed);
 }
 
+/** @brief 验证水平推进器在摇杆回中时立即停转 */
+static void test_horizontal_output_stops_without_slew(void)
+{
+    pid_auv_control_feedback_t feedback = {0};
+    pid_auv_control_command_t command = {0};
+    pid_auv_control_t control = {0};
+    int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
+    uint32_t motor = 0U;
+
+    test_control_fixture(&feedback, &command);
+    command.rx = 1000;
+    command.ry = 1000;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_init(&control, NULL));
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
+        &control,
+        &feedback,
+        &command,
+        PID_AUV_CONTROL_PERIOD_S,
+        output));
+    assert(test_float_near(
+        control.history.surge_output,
+        control.config.horizontal_output_limit *
+            control.config.gear_scale[command.gear],
+        0.0001F));
+    assert(test_float_near(
+        control.history.sway_output,
+        control.config.horizontal_output_limit *
+            control.config.gear_scale[command.gear],
+        0.0001F));
+
+    command.rx = 0;
+    command.ry = 0;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
+        &control,
+        &feedback,
+        &command,
+        PID_AUV_CONTROL_PERIOD_S,
+        output));
+    assert(0.0F == control.history.surge_output);
+    assert(0.0F == control.history.sway_output);
+    for (motor = 0U; motor < 4U; motor++)
+    {
+        assert(0 == output[motor]);
+    }
+}
+
 /**
  * @brief 模拟读取整个系统的传感器反馈
  * @param[in] p_context 测试上下文
@@ -1170,6 +1214,7 @@ int main(void)
     test_attitude_rate_target_slew();
     test_yaw_release_brake_and_hold();
     test_pure_control_manual_and_stop_states();
+    test_horizontal_output_stops_without_slew();
     test_registered_execution_and_motor_failure();
     test_registered_timeouts();
     test_pid_runtime_configuration();

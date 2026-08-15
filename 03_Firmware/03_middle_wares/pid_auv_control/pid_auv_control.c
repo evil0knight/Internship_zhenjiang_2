@@ -372,9 +372,6 @@ static bool pid_auv_control_config_is_valid(
             pid_auv_control_float_is_valid(//水平输出检查
                 p_config->horizontal_output_limit) &&
             (0.0F < p_config->horizontal_output_limit) &&
-            pid_auv_control_float_is_valid(//单次水平移动量限幅检查
-                p_config->horizontal_slew_rate) &&
-            (0.0F < p_config->horizontal_slew_rate) &&
             pid_auv_control_float_is_valid(
                 p_config->manual_heave_output_limit) &&
             (0.0F < p_config->manual_heave_output_limit) &&
@@ -596,8 +593,6 @@ void pid_auv_control_get_default_config(
     p_config->stick_deadband = PID_AUV_CONTROL_STICK_DEAD_BAND;
     p_config->horizontal_output_limit =
         PID_AUV_CONTROL_HORIZONTAL_OUTPUT_LIMIT;
-    p_config->horizontal_slew_rate =
-        PID_AUV_CONTROL_HORIZONTAL_SLEW_RATE;
     p_config->manual_heave_output_limit =
         PID_AUV_CONTROL_MANUAL_HEAVE_OUTPUT_LIMIT;
     p_config->vertical_velocity_limit_mps =
@@ -698,7 +693,7 @@ void pid_auv_control_reset(pid_auv_control_t * const p_instance)
  *   pitch_angle → pitch_rate → 混控俯仰
  *   yaw_angle → yaw_rate → 混控偏航
  * 开环运动:
- *   rx → slew → 混控前后(surge) / ry → slew → 混控左右(sway)
+ *   rx → 混控前后(surge) / ry → 混控左右(sway)
  *
  * 条件处理:
  * - 有深度指令 → 位置环闭环；LY 摇杆操作 → 速度开环；都不动 → 位置锁定
@@ -1055,17 +1050,11 @@ pid_auv_control_status_t pid_auv_control_calculate(
         p_instance->calculation.target_body_r_dps,
         dt_s);
 
-    // thruster_mixer_slew: 对前后/左右控制量做变化率限制，防止突变
-    p_instance->history.surge_output = thruster_mixer_slew(
-        ry * p_instance->config.horizontal_output_limit * gear_scale,
-        p_instance->history.surge_output,
-        p_instance->config.horizontal_slew_rate,
-        dt_s);
-    p_instance->history.sway_output = thruster_mixer_slew(
-        rx * p_instance->config.horizontal_output_limit * gear_scale,
-        p_instance->history.sway_output,
-        p_instance->config.horizontal_slew_rate,
-        dt_s);
+    // 水平控制量直接跟随摇杆目标，松杆进入死区时当周期归零
+    p_instance->history.surge_output =
+        ry * p_instance->config.horizontal_output_limit * gear_scale;
+    p_instance->history.sway_output =
+        rx * p_instance->config.horizontal_output_limit * gear_scale;
     p_instance->calculation.mixer.surge =
         p_instance->history.surge_output;
     p_instance->calculation.mixer.sway =

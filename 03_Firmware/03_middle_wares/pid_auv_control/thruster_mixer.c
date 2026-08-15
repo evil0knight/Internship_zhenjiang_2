@@ -201,38 +201,6 @@ float thruster_mixer_apply_deadband(
 }
 
 /**
- * @brief 对单个控制量应用变化率限制，防止输出突变
- * @param[in] target 本周期目标控制量
- * @param[in] previous 上周期实际输出控制量
- * @param[in] rate_per_second 每秒允许的最大变化量
- * @param[in] dt_s 控制周期，单位 s
- * @return 限速后的控制量
- */
-float thruster_mixer_slew(
-    const float target,
-    const float previous,
-    const float rate_per_second,
-    const float dt_s)
-{
-    float maximum_delta = rate_per_second * dt_s;
-    float delta = target - previous;
-
-    if ((0.0F >= rate_per_second) || (0.0F >= dt_s))
-    {
-        return previous;
-    }
-    if (delta > maximum_delta)
-    {
-        return previous + maximum_delta;
-    }
-    if (delta < -maximum_delta)
-    {
-        return previous - maximum_delta;
-    }
-    return target;
-}
-
-/**
  * @brief 将六自由度控制量通过系数矩阵分配到八个推进器，并分水平/垂直组降饱和
  *
  * 算法：

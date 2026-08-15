@@ -195,13 +195,13 @@
 
 // 每行依次为前后、左右、升沉、横滚、俯仰、偏航混控系数
 #define PID_AUV_CONTROL_MIXER_MOTOR_1 \
-    { 1.0F, -1.0F,  0.0F,  0.0F,  0.0F,  1.0F} // 1号水平推进器
+    { 1.0F, -1.0F,  0.0F,  0.0F,  0.0F,  -1.0F} // 1号水平推进器
 #define PID_AUV_CONTROL_MIXER_MOTOR_2 \
-    { 1.0F,  1.0F,  0.0F,  0.0F,  0.0F, -1.0F} // 2号水平推进器
+    { 1.0F,  1.0F,  0.0F,  0.0F,  0.0F, 1.0F} // 2号水平推进器
 #define PID_AUV_CONTROL_MIXER_MOTOR_3 \
-    { 1.0F, -1.0F,  0.0F,  0.0F,  0.0F, -1.0F} // 3号水平推进器
+    { 1.0F, -1.0F,  0.0F,  0.0F,  0.0F, 1.0F} // 3号水平推进器
 #define PID_AUV_CONTROL_MIXER_MOTOR_4 \
-    { 1.0F,  1.0F,  0.0F,  0.0F,  0.0F,  1.0F} // 4号水平推进器
+    { 1.0F,  1.0F,  0.0F,  0.0F,  0.0F,  -1.0F} // 4号水平推进器
 #define PID_AUV_CONTROL_MIXER_MOTOR_5 \
     { 0.0F,  0.0F,  1.0F, -1.0F, -1.0F,  0.0F} // 5号垂直推进器
 #define PID_AUV_CONTROL_MIXER_MOTOR_6 \
@@ -230,7 +230,6 @@
 #define PID_AUV_CONTROL_GEAR_SCALE_3             1.0F   // 三档输出比例
 #define PID_AUV_CONTROL_STICK_DEAD_BAND           0.05F  // 摇杆死区
 #define PID_AUV_CONTROL_HORIZONTAL_OUTPUT_LIMIT 1000.0F // 水平输出限幅
-#define PID_AUV_CONTROL_HORIZONTAL_SLEW_RATE      800.0F // 水平变化速率
 #define PID_AUV_CONTROL_MANUAL_HEAVE_OUTPUT_LIMIT 500.0F // 手动升沉限幅
 #define PID_AUV_CONTROL_VERTICAL_VELOCITY_LIMIT   0.5F   // 垂向速度限幅
 #define PID_AUV_CONTROL_YAW_RATE_LIMIT            90.0F  // 偏航速度限幅

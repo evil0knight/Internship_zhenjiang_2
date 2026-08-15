@@ -47,6 +47,7 @@ static auv_state_estimator_t g_state_estimator = {0};
 static auv_state_estimator_config_t g_state_estimator_config = {0};
 static auv_state_estimator_output_t g_state_estimator_output = {0};
 static uint32_t g_estimator_imu_timestamp_ms = 0U;
+static volatile bool g_motor_test_active = false;
 
 /**
  * @brief Initialize and mount the AUV control task resources
@@ -168,6 +169,11 @@ pid_auv_control_status_t service_control_pid_config_set(
     return status;
 }
 
+void service_control_motor_test_set_active(const bool active)
+{
+    g_motor_test_active = active;
+}
+
 /**
  * @brief Run the periodic AUV control task
  *        运行 AUV 周期控制任务
@@ -248,10 +254,13 @@ void service_control_thread(void *p_argument)
 #ifndef AT_TEST
             // pid_auv_control_execute: 读取反馈 → 安全检查 → 9环PID → 混控 → 写推进器
             // 未解锁/断链/急停/超时 → 内部调 pid_auv_control_stop() 全停电机
-            status = pid_auv_control_execute(
-                p_input_arg->p_control_instance,
-                &control_command,
-                link_active);
+            if (!g_motor_test_active)
+            {
+                status = pid_auv_control_execute(
+                    p_input_arg->p_control_instance,
+                    &control_command,
+                    link_active);
+            }
 #endif
         }
 

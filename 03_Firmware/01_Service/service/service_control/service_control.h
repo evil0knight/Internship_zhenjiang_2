@@ -73,6 +73,9 @@ pid_auv_control_status_t service_control_pid_config_set(
     pid_auv_control_pid_loop_t loop,
     const pid_controller_config_t *p_config);
 
+/** Temporarily give direct AT motor testing exclusive thruster ownership. */
+void service_control_motor_test_set_active(bool active);
+
 /**
  * @brief Run the periodic AUV control task
  *        运行 AUV 周期控制任务

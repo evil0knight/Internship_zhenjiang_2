@@ -165,7 +165,6 @@ typedef struct
     float gear_scale[PID_AUV_CONTROL_GEAR_COUNT]; // 档位比例
     float stick_deadband;                         // 摇杆死区
     float horizontal_output_limit;                // 水平输出限幅
-    float horizontal_slew_rate;                   // 水平变化单次限幅
     float manual_heave_output_limit;              // 手动升沉输出限幅
     float vertical_velocity_limit_mps;            // 垂向速度总限幅，m/s
     float yaw_rate_limit_dps;                     // 偏航速度限幅，deg/s
