@@ -111,10 +111,48 @@ static uint16_t g_received_crc = 0U;
 static char g_at_line[SERVICE_UART_AT_LINE_MAX_SIZE] = {0};
 static uint16_t g_at_line_index = 0U;
 static uint32_t g_at_last_byte_ms = 0U;
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+volatile uint32_t g_control_link_debug_bits = 0U;
+volatile uint32_t g_control_link_debug_error =
+    CONTROL_LINK_ERROR_NONE;
+volatile uint32_t g_control_link_debug_complete_count = 0U;
+volatile uint32_t g_control_link_debug_frame_count = 0U;
+volatile uint32_t g_control_link_debug_progress_ms = 0U;
+#endif
 
 //******************************** Variables ********************************//
 
 //******************************** Functions ********************************//
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+void service_control_link_debug_mark(
+    const uint32_t bits)
+{
+    taskENTER_CRITICAL();
+    g_control_link_debug_bits |= bits;
+    g_control_link_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+void service_control_link_debug_fail(
+    const control_link_diagnostic_error_t error)
+{
+    taskENTER_CRITICAL();
+    g_control_link_debug_error = (uint32_t)error;
+    g_control_link_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+void service_control_link_debug_complete(void)
+{
+    taskENTER_CRITICAL();
+    g_control_link_debug_complete_count++;
+    g_control_link_debug_bits = 0U;
+    g_control_link_debug_error = CONTROL_LINK_ERROR_NONE;
+    g_control_link_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+#endif
 
 /**
  * @brief Register UART parser resources and reset both protocol states.
@@ -293,6 +331,11 @@ void service_uart_frame_received(
     switch ((auv_uart_message_type_t)p_frame->message_type)
     {
         case AUV_UART_MSG_CONTROL:
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            g_control_link_debug_frame_count++;
+            service_control_link_debug_mark(
+                CONTROL_LINK_BIT_CONTROL_TYPE);
+#endif
             service_uart_publish_control(p_frame);
             break;
 
@@ -321,11 +364,17 @@ static void service_uart_parse_byte(const uint8_t data)
         case SERVICE_UART_WAIT_BINARY_SOF2:
             if (SERVICE_UART_SOF2 == data)
             {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+                service_control_link_debug_mark(CONTROL_LINK_BIT_SOF2);
+#endif
                 g_parse_state = SERVICE_UART_READ_BINARY_HEADER;
                 g_calculated_crc = SERVICE_UART_CRC_INIT;
             }
             else
             {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+                service_control_link_debug_fail(CONTROL_LINK_ERROR_SOF2);
+#endif
                 service_uart_parser_reset();
                 service_uart_parse_idle_byte(data);
             }
@@ -366,6 +415,13 @@ static void service_uart_parse_idle_byte(const uint8_t data)
 {
     if (SERVICE_UART_SOF1 == data)
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        taskENTER_CRITICAL();
+        g_control_link_debug_bits = CONTROL_LINK_BIT_SOF1;
+        g_control_link_debug_error = CONTROL_LINK_ERROR_NONE;
+        g_control_link_debug_progress_ms = osKernelGetTickCount();
+        taskEXIT_CRITICAL();
+#endif
         g_parse_state = SERVICE_UART_WAIT_BINARY_SOF2;
     }
     else if (('A' == data) || ('a' == data))
@@ -408,9 +464,16 @@ static void service_uart_parse_binary_header(const uint8_t data)
         (SERVICE_UART_PAYLOAD_MAX_SIZE <
          g_receive_frame.payload_length))
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        service_control_link_debug_fail(CONTROL_LINK_ERROR_HEADER);
+#endif
         service_uart_parser_reset();
         return;
     }
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    service_control_link_debug_mark(CONTROL_LINK_BIT_HEADER_VALID);
+#endif
 
     g_parse_state = (0U == g_receive_frame.payload_length)
         ? SERVICE_UART_READ_BINARY_CRC
@@ -457,8 +520,17 @@ static void service_uart_parse_binary_crc(const uint8_t data)
     g_received_crc |= (uint16_t)((uint16_t)data << 8U);
     if (g_received_crc == g_calculated_crc)
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        service_control_link_debug_mark(CONTROL_LINK_BIT_CRC_VALID);
+#endif
         service_uart_frame_received(&g_receive_frame);
     }
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    else
+    {
+        service_control_link_debug_fail(CONTROL_LINK_ERROR_CRC);
+    }
+#endif
 
     service_uart_parser_reset();
 }
@@ -784,10 +856,31 @@ static void service_uart_publish_control(
 
     if (service_uart_decode_control(p_frame, &command))
     {
-        (void)xQueueOverwrite(
-            (QueueHandle_t)g_control_mailbox,
-            &command);
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        service_control_link_debug_mark(CONTROL_LINK_BIT_PAYLOAD_VALID);
+#endif
+        if (pdPASS == xQueueOverwrite(
+                (QueueHandle_t)g_control_mailbox,
+                &command))
+        {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            service_control_link_debug_mark(CONTROL_LINK_BIT_QUEUED);
+            g_control_link_debug_error = CONTROL_LINK_ERROR_NONE;
+#endif
+        }
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        else
+        {
+            service_control_link_debug_fail(CONTROL_LINK_ERROR_QUEUE);
+        }
+#endif
     }
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    else
+    {
+        service_control_link_debug_fail(CONTROL_LINK_ERROR_PAYLOAD);
+    }
+#endif
 }
 
 //******************************** Functions ********************************//

@@ -21,6 +21,7 @@
 //******************************** Includes *********************************//
 
 #include "mid_circular_buffer.h"
+#include "service_test_config.h"
 
 #include "cmsis_os2.h"
 
@@ -94,6 +95,63 @@ typedef enum
     AUV_UART_MSG_TELEMETRY = 0x10,
     AUV_UART_MSG_HEARTBEAT = 0x11
 } auv_uart_message_type_t;
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+typedef enum
+{
+    CONTROL_LINK_BIT_SOF1 = (1UL << 0),
+    CONTROL_LINK_BIT_SOF2 = (1UL << 1),
+    CONTROL_LINK_BIT_HEADER_VALID = (1UL << 2),
+    CONTROL_LINK_BIT_CRC_VALID = (1UL << 3),
+    CONTROL_LINK_BIT_CONTROL_TYPE = (1UL << 4),
+    CONTROL_LINK_BIT_PAYLOAD_VALID = (1UL << 5),
+    CONTROL_LINK_BIT_QUEUED = (1UL << 6),
+    CONTROL_LINK_BIT_DEQUEUED = (1UL << 7),
+    CONTROL_LINK_BIT_LINK_ACTIVE = (1UL << 8),
+    CONTROL_LINK_BIT_COMMAND_ARMED = (1UL << 9),
+    CONTROL_LINK_BIT_MOTOR_TEST_CLEAR = (1UL << 10),
+    CONTROL_LINK_BIT_FEEDBACK_READ = (1UL << 11),
+    CONTROL_LINK_BIT_PID_MIXER_COMPLETE = (1UL << 12),
+    CONTROL_LINK_BIT_MOTOR_1 = (1UL << 16),
+    CONTROL_LINK_BIT_MOTOR_2 = (1UL << 17),
+    CONTROL_LINK_BIT_MOTOR_3 = (1UL << 18),
+    CONTROL_LINK_BIT_MOTOR_4 = (1UL << 19),
+    CONTROL_LINK_BIT_MOTOR_5 = (1UL << 20),
+    CONTROL_LINK_BIT_MOTOR_6 = (1UL << 21),
+    CONTROL_LINK_BIT_MOTOR_7 = (1UL << 22),
+    CONTROL_LINK_BIT_MOTOR_8 = (1UL << 23)
+} control_link_diagnostic_bit_t;
+
+typedef enum
+{
+    CONTROL_LINK_ERROR_NONE = 0,
+    CONTROL_LINK_ERROR_SOF2,
+    CONTROL_LINK_ERROR_HEADER,
+    CONTROL_LINK_ERROR_CRC,
+    CONTROL_LINK_ERROR_PAYLOAD,
+    CONTROL_LINK_ERROR_QUEUE,
+    CONTROL_LINK_ERROR_COMMAND_TIMEOUT,
+    CONTROL_LINK_ERROR_MOTOR_TEST_ACTIVE,
+    CONTROL_LINK_ERROR_FEEDBACK_READ,
+    CONTROL_LINK_ERROR_EXECUTE_PARAMETER,
+    CONTROL_LINK_ERROR_EXECUTE_STATE,
+    CONTROL_LINK_ERROR_EXECUTE_FEEDBACK,
+    CONTROL_LINK_ERROR_EXECUTE_MOTOR,
+    CONTROL_LINK_ERROR_MOTOR_ADAPTER
+} control_link_diagnostic_error_t;
+
+extern volatile uint32_t g_control_link_debug_bits;
+extern volatile uint32_t g_control_link_debug_error;
+extern volatile uint32_t g_control_link_debug_complete_count;
+extern volatile uint32_t g_control_link_debug_frame_count;
+extern volatile uint32_t g_control_link_debug_progress_ms;
+
+void service_control_link_debug_mark(
+    uint32_t bits);
+void service_control_link_debug_fail(
+    control_link_diagnostic_error_t error);
+void service_control_link_debug_complete(void);
+#endif
 
 /**
  * @brief Store one validated binary UART frame.

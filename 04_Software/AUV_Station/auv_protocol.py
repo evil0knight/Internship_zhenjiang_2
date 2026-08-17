@@ -95,6 +95,38 @@ class SensorSnapshot:
 
 
 @dataclass(frozen=True)
+class TestControlSnapshot:
+    bits: int
+    error: int
+    execute_status: int
+    progress_age_ms: int
+    sequence: int
+    flags: int
+    command_age_ms: int
+    link_active: bool
+    motor_test_active: bool
+    axis: tuple[int, int, int, int]
+    feedback_valid: bool
+    imu_age_ms: int
+    depth_age_ms: int
+    motor_output: tuple[int, ...]
+    frame_count: int
+    complete_count: int
+
+
+@dataclass(frozen=True)
+class TestI2cSnapshot:
+    bits: int
+    failure_bits: int
+    error: int
+    operation: int
+    hal_status: int
+    progress_age_ms: int
+    complete_count: int
+    failure_count: int
+
+
+@dataclass(frozen=True)
 class AtLine:
     text: str
 
@@ -284,6 +316,90 @@ def parse_sensor_line(text: str) -> SensorSnapshot:
     if any(not -32768 <= value <= 32767 for value in values[3:]):
         raise ValueError("sensor attitude is out of range")
     return SensorSnapshot(*values)
+
+
+def build_test_query_command() -> bytes:
+    return b"AT+TEST?\r\n"
+
+
+def _parse_test_fields(
+        text: str, prefix: str, expected_names: tuple[str, ...]) -> dict[str, str]:
+    if not text.startswith(prefix):
+        raise ValueError("not a test response")
+    parts = text[len(prefix):].split(",")
+    if len(parts) != len(expected_names):
+        raise ValueError("invalid test response field count")
+    fields = {}
+    for part, expected_name in zip(parts, expected_names):
+        name, separator, value = part.partition("=")
+        if separator != "=" or name != expected_name or not value:
+            raise ValueError("invalid test response field")
+        fields[name] = value
+    return fields
+
+
+def _parse_test_integer(value: str) -> int:
+    try:
+        return int(value, 16 if value.lower().startswith("0x") else 10)
+    except ValueError as exc:
+        raise ValueError("invalid test response value") from exc
+
+
+def _parse_test_vector(value: str, count: int) -> tuple[int, ...]:
+    parts = value.split("/")
+    if len(parts) != count:
+        raise ValueError("invalid test response vector")
+    return tuple(_parse_test_integer(part) for part in parts)
+
+
+def parse_test_control_line(text: str) -> TestControlSnapshot:
+    names = (
+        "BITS", "ERR", "EXEC", "AGE", "SEQ", "FLAGS", "CMD_AGE",
+        "LINK", "TEST", "AXIS", "FB", "IMU_AGE", "DEPTH_AGE",
+        "OUT", "FRAMES", "DONE",
+    )
+    fields = _parse_test_fields(text, "+TESTCTRL:", names)
+    values = {name: _parse_test_integer(fields[name]) for name in names
+              if name not in ("AXIS", "OUT")}
+    if values["LINK"] not in (0, 1) or values["TEST"] not in (0, 1) or \
+            values["FB"] not in (0, 1):
+        raise ValueError("invalid test response boolean")
+    if not 0 <= values["FLAGS"] <= 0xFF or not 0 <= values["SEQ"] <= 0xFFFF:
+        raise ValueError("invalid test control range")
+    return TestControlSnapshot(
+        bits=values["BITS"],
+        error=values["ERR"],
+        execute_status=values["EXEC"],
+        progress_age_ms=values["AGE"],
+        sequence=values["SEQ"],
+        flags=values["FLAGS"],
+        command_age_ms=values["CMD_AGE"],
+        link_active=bool(values["LINK"]),
+        motor_test_active=bool(values["TEST"]),
+        axis=_parse_test_vector(fields["AXIS"], 4),
+        feedback_valid=bool(values["FB"]),
+        imu_age_ms=values["IMU_AGE"],
+        depth_age_ms=values["DEPTH_AGE"],
+        motor_output=_parse_test_vector(fields["OUT"], MOTOR_COUNT),
+        frame_count=values["FRAMES"],
+        complete_count=values["DONE"],
+    )
+
+
+def parse_test_i2c_line(text: str) -> TestI2cSnapshot:
+    names = ("BITS", "LAST_BITS", "ERR", "OP", "HAL", "AGE", "DONE", "FAIL")
+    fields = _parse_test_fields(text, "+TESTI2C:", names)
+    values = {name: _parse_test_integer(fields[name]) for name in names}
+    return TestI2cSnapshot(
+        bits=values["BITS"],
+        failure_bits=values["LAST_BITS"],
+        error=values["ERR"],
+        operation=values["OP"],
+        hal_status=values["HAL"],
+        progress_age_ms=values["AGE"],
+        complete_count=values["DONE"],
+        failure_count=values["FAIL"],
+    )
 
 
 def parse_pid_value_line(text: str) -> tuple[int, int, str]:

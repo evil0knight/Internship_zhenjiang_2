@@ -14,18 +14,20 @@
 
 #include "bsp_adapter_port_motor.h"
 #include "service_sensor.h"
+#include "service_test_config.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #define SERVICE_CONTROL_PERIOD_MS          1U
 #define SERVICE_CONTROL_DIVIDER            5U
 #define SERVICE_CONTROL_TIMEOUT_MS         200U
-/* 开启 AT 电机测试模式后，控制环不再写入电机。 */
-//#define AT_TEST
-/* 岸上测试时将负深度钳制为 0；下水前必须关闭。 */
-#define SERVICE_CONTROL_LAND_TEST
-
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+#define SERVICE_CONTROL_DEBUG_LOG_INTERVAL_MS 1000U
+#define SERVICE_CONTROL_DEBUG_STUCK_MS       200U
+#define SERVICE_CONTROL_DEBUG_LOG_SIZE       400U
+#endif
 static bool service_control_feedback_read(
     void *p_context,
     pid_auv_control_feedback_t *p_feedback);
@@ -41,6 +43,13 @@ static void service_control_convert_command(
     const auv_control_command_t *p_source,
     pid_auv_control_command_t *p_destination);
 static bool service_control_estimator_update(void);
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+static void service_control_debug_record_execute(
+    pid_auv_control_status_t status,
+    const auv_control_command_t *p_command,
+    bool link_active);
+static void service_control_debug_log(void);
+#endif
 
 static pid_auv_control_t *g_p_control_instance = NULL; // App 层控制实例
 static auv_state_estimator_t g_state_estimator = {0};
@@ -48,6 +57,20 @@ static auv_state_estimator_config_t g_state_estimator_config = {0};
 static auv_state_estimator_output_t g_state_estimator_output = {0};
 static uint32_t g_estimator_imu_timestamp_ms = 0U;
 static volatile bool g_motor_test_active = false;
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+static auv_control_command_t g_control_debug_command = {0};
+static pid_auv_control_status_t g_control_debug_execute_status =
+    PID_AUV_CONTROL_OK;
+static uint32_t g_control_debug_last_log_ms = 0U;
+static uint32_t g_control_debug_imu_timestamp_ms = 0U;
+static uint32_t g_control_debug_depth_timestamp_ms = 0U;
+static uint32_t g_control_debug_motor_index = UINT32_MAX;
+static int16_t
+    g_control_debug_motor_output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
+static bool g_control_debug_feedback_valid = false;
+static bool g_control_debug_link_active = false;
+static char g_control_debug_log[SERVICE_CONTROL_DEBUG_LOG_SIZE] = {0};
+#endif
 
 /**
  * @brief Initialize and mount the AUV control task resources
@@ -174,6 +197,60 @@ void service_control_motor_test_set_active(const bool active)
     g_motor_test_active = active;
 }
 
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+bool service_control_diagnostic_snapshot_get(
+    service_control_diagnostic_snapshot_t * const p_snapshot)
+{
+    uint32_t now_ms = 0U;
+    int32_t lock_state = 0;
+
+    if (NULL == p_snapshot)
+    {
+        return false;
+    }
+
+    lock_state = osKernelLock();
+    if (0 > lock_state)
+    {
+        return false;
+    }
+
+    now_ms = osKernelGetTickCount();
+    (void)memset(p_snapshot, 0, sizeof(*p_snapshot));
+    p_snapshot->bits = g_control_link_debug_bits;
+    p_snapshot->error = g_control_link_debug_error;
+    p_snapshot->execute_status = (uint32_t)g_control_debug_execute_status;
+    p_snapshot->progress_age_ms =
+        now_ms - g_control_link_debug_progress_ms;
+    p_snapshot->command_age_ms =
+        now_ms - g_control_debug_command.timestamp_ms;
+    p_snapshot->imu_age_ms = (0U == g_control_debug_imu_timestamp_ms)
+        ? UINT32_MAX
+        : now_ms - g_control_debug_imu_timestamp_ms;
+    p_snapshot->depth_age_ms = (0U == g_control_debug_depth_timestamp_ms)
+        ? UINT32_MAX
+        : now_ms - g_control_debug_depth_timestamp_ms;
+    p_snapshot->frame_count = g_control_link_debug_frame_count;
+    p_snapshot->complete_count = g_control_link_debug_complete_count;
+    p_snapshot->sequence = g_control_debug_command.sequence;
+    p_snapshot->flags = g_control_debug_command.flags;
+    p_snapshot->link_active = g_control_debug_link_active;
+    p_snapshot->motor_test_active = g_motor_test_active;
+    p_snapshot->feedback_valid = g_control_debug_feedback_valid;
+    p_snapshot->axis[0] = g_control_debug_command.lx;
+    p_snapshot->axis[1] = g_control_debug_command.ly;
+    p_snapshot->axis[2] = g_control_debug_command.rx;
+    p_snapshot->axis[3] = g_control_debug_command.ry;
+    (void)memcpy(
+        p_snapshot->motor_output,
+        g_control_debug_motor_output,
+        sizeof(p_snapshot->motor_output));
+
+    (void)osKernelRestoreLock(lock_state);
+    return true;
+}
+#endif
+
 /**
  * @brief Run the periodic AUV control task
  *        运行 AUV 周期控制任务
@@ -235,6 +312,10 @@ void service_control_thread(void *p_argument)
         {
             command = received_command;         // 更新指令缓存
             link_active = true;                 // 标记：链路活跃
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            g_control_debug_command = received_command;
+            service_control_link_debug_mark(CONTROL_LINK_BIT_DEQUEUED);
+#endif
         }
 
         // ----- ② 指令超时检测：超过200ms无新帧 → 视为断链 -----
@@ -242,6 +323,13 @@ void service_control_thread(void *p_argument)
             ((osKernelGetTickCount() - command.timestamp_ms) >
              SERVICE_CONTROL_TIMEOUT_MS))       // 200ms超时
         {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            if (0U != (command.flags & PID_AUV_CONTROL_FLAG_ARMED))
+            {
+                service_control_link_debug_fail(
+                    CONTROL_LINK_ERROR_COMMAND_TIMEOUT);
+            }
+#endif
             service_control_clear_command(&command); // 清零指令
             link_active = false;                     // 标记：断链
         }
@@ -251,18 +339,61 @@ void service_control_thread(void *p_argument)
         {
             // 将串口指令格式转换为PID中间件格式
             service_control_convert_command(&command, &control_command);
-#ifndef AT_TEST
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            g_control_debug_link_active = link_active;
+            if (link_active)
+            {
+                service_control_link_debug_mark(
+                    CONTROL_LINK_BIT_LINK_ACTIVE);
+            }
+            if (link_active &&
+                (0U != (control_command.flags &
+                        PID_AUV_CONTROL_FLAG_ARMED)) &&
+                (0U == (control_command.flags &
+                        PID_AUV_CONTROL_FLAG_ESTOP)))
+            {
+                service_control_link_debug_mark(
+                    CONTROL_LINK_BIT_COMMAND_ARMED);
+            }
+#endif
             // pid_auv_control_execute: 读取反馈 → 安全检查 → 9环PID → 混控 → 写推进器
             // 未解锁/断链/急停/超时 → 内部调 pid_auv_control_stop() 全停电机
             if (!g_motor_test_active)
             {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+                if (link_active &&
+                    (0U != (control_command.flags &
+                            PID_AUV_CONTROL_FLAG_ARMED)) &&
+                    (0U == (control_command.flags &
+                            PID_AUV_CONTROL_FLAG_ESTOP)))
+                {
+                    service_control_link_debug_mark(
+                        CONTROL_LINK_BIT_MOTOR_TEST_CLEAR);
+                }
+#endif
                 status = pid_auv_control_execute(
                     p_input_arg->p_control_instance,
                     &control_command,
                     link_active);
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+                service_control_debug_record_execute(
+                    status, &command, link_active);
+#endif
+            }
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+            else if (link_active &&
+                     (0U != (control_command.flags &
+                             PID_AUV_CONTROL_FLAG_ARMED)))
+            {
+                service_control_link_debug_fail(
+                    CONTROL_LINK_ERROR_MOTOR_TEST_ACTIVE);
             }
 #endif
         }
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        service_control_debug_log();
+#endif
 
         // ----- ④ 分频器：0→1→2→3→4→0... -----
         cycle_count++;
@@ -276,6 +407,149 @@ void service_control_thread(void *p_argument)
         (void)osDelayUntil(next_tick);               // 等待至绝对tick
     }
 }
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+static void service_control_debug_record_execute(
+    const pid_auv_control_status_t status,
+    const auv_control_command_t * const p_command,
+    const bool link_active)
+{
+    bool command_armed = false;
+
+    g_control_debug_execute_status = status;
+    if (NULL != p_command)
+    {
+        command_armed =
+            (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_ARMED)) &&
+            (0U == (p_command->flags & PID_AUV_CONTROL_FLAG_ESTOP));
+    }
+
+    if (!command_armed)
+    {
+        if (!link_active &&
+            (0U != (g_control_debug_command.flags &
+                    PID_AUV_CONTROL_FLAG_ARMED)))
+        {
+            service_control_link_debug_fail(
+                CONTROL_LINK_ERROR_COMMAND_TIMEOUT);
+            return;
+        }
+        g_control_link_debug_error = CONTROL_LINK_ERROR_NONE;
+        return;
+    }
+
+    if (PID_AUV_CONTROL_OK == status)
+    {
+        service_control_link_debug_complete();
+        return;
+    }
+
+    if ((CONTROL_LINK_ERROR_FEEDBACK_READ ==
+         g_control_link_debug_error) ||
+        (CONTROL_LINK_ERROR_MOTOR_ADAPTER ==
+         g_control_link_debug_error))
+    {
+        return;
+    }
+
+    if (PID_AUV_CONTROL_ERROR_PARAMETER == status)
+    {
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_EXECUTE_PARAMETER);
+    }
+    else if (PID_AUV_CONTROL_ERROR_STATE == status)
+    {
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_EXECUTE_STATE);
+    }
+    else if (PID_AUV_CONTROL_ERROR_FEEDBACK == status)
+    {
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_EXECUTE_FEEDBACK);
+    }
+    else if (PID_AUV_CONTROL_ERROR_MOTOR == status)
+    {
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_EXECUTE_MOTOR);
+    }
+}
+
+static void service_control_debug_log(void)
+{
+    uint32_t now_ms = osKernelGetTickCount();
+    uint32_t progress_age_ms = now_ms -
+        g_control_link_debug_progress_ms;
+    uint32_t command_age_ms = now_ms -
+        g_control_debug_command.timestamp_ms;
+    uint32_t imu_age_ms = (0U == g_control_debug_imu_timestamp_ms)
+        ? UINT32_MAX
+        : now_ms - g_control_debug_imu_timestamp_ms;
+    uint32_t depth_age_ms = (0U == g_control_debug_depth_timestamp_ms)
+        ? UINT32_MAX
+        : now_ms - g_control_debug_depth_timestamp_ms;
+    bool fault_active =
+        (CONTROL_LINK_ERROR_NONE != g_control_link_debug_error) ||
+        ((0U != g_control_link_debug_bits) &&
+         (0U != (g_control_debug_command.flags &
+                 PID_AUV_CONTROL_FLAG_ARMED)) &&
+         (SERVICE_CONTROL_DEBUG_STUCK_MS <= progress_age_ms));
+    bool report_active = fault_active ||
+        (0U != (g_control_debug_command.flags &
+                PID_AUV_CONTROL_FLAG_ARMED));
+    int text_length = 0;
+
+    if (!report_active ||
+        ((0U != g_control_debug_last_log_ms) &&
+         ((now_ms - g_control_debug_last_log_ms) <
+          SERVICE_CONTROL_DEBUG_LOG_INTERVAL_MS)))
+    {
+        return;
+    }
+
+    text_length = snprintf(
+        g_control_debug_log,
+        sizeof(g_control_debug_log),
+        "+CTRLDBG:%s,BITS=0x%08lX,ERR=%lu,EXEC=%lu,AGE=%lu,"
+        "SEQ=%u,FLAGS=0x%02X,CMD_AGE=%lu,LINK=%u,TEST=%u,"
+        "AXIS=%d/%d/%d/%d,FB=%u,IMU_AGE=%lu,DEPTH_AGE=%lu,"
+        "MOTOR=%lu,OUT=%d/%d/%d/%d/%d/%d/%d/%d,"
+        "FRAMES=%lu,DONE=%lu\r\n",
+        fault_active ? "FAULT" : "PASS",
+        (unsigned long)g_control_link_debug_bits,
+        (unsigned long)g_control_link_debug_error,
+        (unsigned long)g_control_debug_execute_status,
+        (unsigned long)progress_age_ms,
+        (unsigned int)g_control_debug_command.sequence,
+        (unsigned int)g_control_debug_command.flags,
+        (unsigned long)command_age_ms,
+        g_control_debug_link_active ? 1U : 0U,
+        g_motor_test_active ? 1U : 0U,
+        (int)g_control_debug_command.lx,
+        (int)g_control_debug_command.ly,
+        (int)g_control_debug_command.rx,
+        (int)g_control_debug_command.ry,
+        g_control_debug_feedback_valid ? 1U : 0U,
+        (unsigned long)imu_age_ms,
+        (unsigned long)depth_age_ms,
+        (unsigned long)g_control_debug_motor_index,
+        (int)g_control_debug_motor_output[0],
+        (int)g_control_debug_motor_output[1],
+        (int)g_control_debug_motor_output[2],
+        (int)g_control_debug_motor_output[3],
+        (int)g_control_debug_motor_output[4],
+        (int)g_control_debug_motor_output[5],
+        (int)g_control_debug_motor_output[6],
+        (int)g_control_debug_motor_output[7],
+        (unsigned long)g_control_link_debug_frame_count,
+        (unsigned long)g_control_link_debug_complete_count);
+    g_control_debug_last_log_ms = now_ms;
+    if ((0 < text_length) &&
+        ((int)sizeof(g_control_debug_log) > text_length))
+    {
+        (void)service_uart_send_text(g_control_debug_log);
+    }
+}
+#endif
 
 static bool service_control_estimator_update(void)
 {
@@ -333,6 +607,11 @@ static bool service_control_feedback_read(
     (void)p_context;
     if ((NULL == p_feedback) || !service_sensor_get_auv_state(&state))
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        g_control_debug_feedback_valid = false;
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_FEEDBACK_READ);
+#endif
         return false;
     }
 
@@ -364,6 +643,14 @@ static bool service_control_feedback_read(
     p_feedback->estimator_valid =
         state.ahrs.valid && state.navigation.valid;
 
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    g_control_debug_imu_timestamp_ms = p_feedback->imu_timestamp_ms;
+    g_control_debug_depth_timestamp_ms = p_feedback->depth_timestamp_ms;
+    g_control_debug_feedback_valid = p_feedback->imu_valid &&
+        p_feedback->depth_valid && p_feedback->estimator_valid;
+    service_control_link_debug_mark(CONTROL_LINK_BIT_FEEDBACK_READ);
+#endif
+
     return true;
 }
 
@@ -385,16 +672,36 @@ static bool service_control_motor_write(
     (void)p_context;
     if (PID_AUV_CONTROL_MOTOR_COUNT <= motor_index)
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        g_control_debug_motor_index = motor_index;
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_MOTOR_ADAPTER);
+#endif
         return false;
     }
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    g_control_debug_motor_index = motor_index;
+    g_control_debug_motor_output[motor_index] = output;
+    service_control_link_debug_mark(
+        CONTROL_LINK_BIT_PID_MIXER_COMPLETE);
+#endif
 
     status = drv_adapter_motor_set_speed(
         (motor_index_t)motor_index,
         output);
     if (MOTOR_OK != status)
     {
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+        service_control_link_debug_fail(
+            CONTROL_LINK_ERROR_MOTOR_ADAPTER);
+#endif
         return false;
     }
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+    service_control_link_debug_mark(
+        (uint32_t)CONTROL_LINK_BIT_MOTOR_1 << motor_index);
+#endif
     return true;
 }
 

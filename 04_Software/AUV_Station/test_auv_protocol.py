@@ -8,6 +8,8 @@ from auv_protocol import (
     MixedStreamDecoder,
     PidConfig,
     SensorSnapshot,
+    TestControlSnapshot,
+    TestI2cSnapshot,
     build_control_frame,
     build_motor_query_command,
     build_motor_set_command,
@@ -16,11 +18,14 @@ from auv_protocol import (
     build_pid_get_loop_command,
     build_pid_set_command,
     build_sensor_query_command,
+    build_test_query_command,
     crc16_ccitt,
     decode_control_frame,
     parse_pid_loop_line,
     parse_motor_line,
     parse_sensor_line,
+    parse_test_control_line,
+    parse_test_i2c_line,
 )
 from auv_station_gui import scale_axis
 
@@ -100,6 +105,41 @@ class ProtocolTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             parse_sensor_line("+SENSOR:VALID=4,TEMP=0,DEPTH=0,ROLL=0,PITCH=0,YAW=0")
+
+    def test_diagnostic_query_and_response(self):
+        self.assertEqual(build_test_query_command(), b"AT+TEST?\r\n")
+        control = parse_test_control_line(
+            "+TESTCTRL:BITS=0x00001FFF,ERR=0,EXEC=0,AGE=3,SEQ=42,"
+            "FLAGS=0x01,CMD_AGE=4,LINK=1,TEST=0,AXIS=1/-2/3/-4,"
+            "FB=1,IMU_AGE=5,DEPTH_AGE=6,OUT=1/2/3/4/5/6/7/8,"
+            "FRAMES=100,DONE=90"
+        )
+        self.assertEqual(control.axis, (1, -2, 3, -4))
+        self.assertEqual(control.motor_output, (1, 2, 3, 4, 5, 6, 7, 8))
+        self.assertTrue(control.link_active)
+        self.assertEqual(control.complete_count, 90)
+        self.assertIsInstance(control, TestControlSnapshot)
+
+        i2c = parse_test_i2c_line(
+            "+TESTI2C:BITS=0x00,LAST_BITS=0x07,ERR=3,OP=4,HAL=1,"
+            "AGE=12,DONE=300,FAIL=2"
+        )
+        self.assertEqual(i2c.failure_bits, 0x07)
+        self.assertEqual(i2c.failure_count, 2)
+        self.assertIsInstance(i2c, TestI2cSnapshot)
+
+    def test_malformed_diagnostic_response_is_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_test_control_line(
+                "+TESTCTRL:BITS=broken,ERR=0,EXEC=0,AGE=0,SEQ=0,"
+                "FLAGS=0, CMD_AGE=0,LINK=1,TEST=0,AXIS=0/0/0/0,"
+                "FB=1,IMU_AGE=0,DEPTH_AGE=0,OUT=0/0/0/0/0/0/0/0,"
+                "FRAMES=0,DONE=0"
+            )
+        with self.assertRaises(ValueError):
+            parse_test_i2c_line(
+                "+TESTI2C:BITS=0,LAST_BITS=0,ERR=0,OP=0,HAL=0,AGE=0,DONE=0"
+            )
 
     def test_mixed_stream_decoder_preserves_binary_and_at_order(self):
         frame = build_control_frame(ControlCommand(rx=300), 9)

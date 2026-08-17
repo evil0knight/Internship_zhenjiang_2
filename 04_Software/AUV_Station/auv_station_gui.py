@@ -52,6 +52,8 @@ from auv_protocol import (
     ControlCommand,
     MixedStreamDecoder,
     PidConfig,
+    TestControlSnapshot,
+    TestI2cSnapshot,
     build_control_frame,
     build_motor_query_command,
     build_motor_set_command,
@@ -60,9 +62,12 @@ from auv_protocol import (
     build_pid_get_loop_command,
     build_pid_set_command,
     build_sensor_query_command,
+    build_test_query_command,
     parse_pid_loop_line,
     parse_motor_line,
     parse_sensor_line,
+    parse_test_control_line,
+    parse_test_i2c_line,
 )
 from send_firmware_ymodem import (
     DEFAULT_FIRMWARE,
@@ -112,6 +117,8 @@ PID_REQUEST_TIMEOUT_S = 2.0
 MOTOR_REQUEST_TIMEOUT_S = 2.0
 MOTOR_KEEPALIVE_PERIOD_S = 5.0
 SENSOR_REQUEST_TIMEOUT_S = 2.0
+TEST_REQUEST_TIMEOUT_S = 2.0
+TEST_QUERY_PERIOD_S = 2.0
 DEFAULT_SERIAL_PORT = "COM4"
 DEFAULT_HOST = "192.168.3.7"
 DEFAULT_PORT = 8887
@@ -304,6 +311,7 @@ class AuvStationWindow(QMainWindow):
         self.joystick = None
         self.previous_buttons = {"start": False, "back": False,
                                  "lb": False, "rb": False}
+        self.previous_pressed_button_ids = set()
         self.send_times = deque(maxlen=80)
         self.parameter_requests = deque()
         self.pending_parameter_request = None
@@ -320,6 +328,12 @@ class AuvStationWindow(QMainWindow):
         self.sensor_pending = False
         self.sensor_pending_deadline = 0.0
         self.sensor_response_received = False
+        self.test_enabled = False
+        self.test_pending = False
+        self.test_pending_deadline = 0.0
+        self.next_test_query = 0.0
+        self.test_control_snapshot = None
+        self.test_i2c_snapshot = None
         self.firmware_active = False
         self.joystick_count = 0
         self.next_joystick_poll = 0.0
@@ -383,8 +397,10 @@ class AuvStationWindow(QMainWindow):
         header.addStretch()
         self.link_status = QLabel("链路断开")
         self.gamepad_status = QLabel("手柄未连接")
+        self.test_status = QLabel("TEST 关闭")
         self.rate_label = QLabel("TX 0 Hz")
-        for label in (self.link_status, self.gamepad_status, self.rate_label):
+        for label in (self.link_status, self.gamepad_status,
+                      self.test_status, self.rate_label):
             header.addWidget(label)
         page.addLayout(header)
 
@@ -439,6 +455,10 @@ class AuvStationWindow(QMainWindow):
         self.firmware_button = QPushButton("固件升级")
         self.firmware_button.clicked.connect(self.start_firmware_upgrade)
         link_layout.addWidget(self.firmware_button)
+        self.test_button = QPushButton("TEST")
+        self.test_button.setCheckable(True)
+        self.test_button.clicked.connect(self.toggle_test_mode)
+        link_layout.addWidget(self.test_button)
         self.firmware_progress = QProgressBar()
         self.firmware_progress.setRange(0, 100)
         self.firmware_progress.setValue(0)
@@ -738,6 +758,203 @@ class AuvStationWindow(QMainWindow):
     def log(self, message: str) -> None:
         self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {message}")
 
+    def toggle_test_mode(self, checked: bool) -> None:
+        if checked and self.transport is None:
+            self.test_button.blockSignals(True)
+            self.test_button.setChecked(False)
+            self.test_button.blockSignals(False)
+            self.log("TEST 启动失败：通信链路未连接")
+            return
+        if checked and self.firmware_active:
+            self.test_button.blockSignals(True)
+            self.test_button.setChecked(False)
+            self.test_button.blockSignals(False)
+            self.log("TEST 启动失败：正在进行固件升级")
+            return
+        self._set_test_enabled(checked)
+        self.log("TEST 诊断已开启" if checked else "TEST 诊断已关闭")
+
+    def _set_test_enabled(self, enabled: bool) -> None:
+        self.test_enabled = enabled
+        self.test_pending = False
+        self.test_pending_deadline = 0.0
+        self.next_test_query = time.monotonic() if enabled else 0.0
+        self.test_control_snapshot = None
+        self.test_i2c_snapshot = None
+        self.test_button.blockSignals(True)
+        self.test_button.setChecked(enabled)
+        self.test_button.setText("TEST ON" if enabled else "TEST")
+        self.test_button.blockSignals(False)
+        self.test_status.setText("TEST 等待查询" if enabled else "TEST 关闭")
+        self.test_status.setToolTip("")
+
+    def _test_request_failed(self, reason: str) -> None:
+        self.test_pending = False
+        self.test_pending_deadline = 0.0
+        self.test_control_snapshot = None
+        self.test_i2c_snapshot = None
+        self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
+        self.test_status.setText("TEST 失败")
+        self.test_status.setToolTip(reason)
+        self.log(f"TEST 查询失败：{reason}")
+
+    @staticmethod
+    def _describe_control_test(snapshot: TestControlSnapshot) -> str:
+        error_names = {
+            1: "第二帧头错误",
+            2: "控制帧头无效",
+            3: "控制帧 CRC 错误",
+            4: "控制负载无效",
+            5: "控制帧入队失败",
+            6: "控制指令超时",
+            7: "AT 电机测试仍占用推进器",
+            8: "传感器反馈读取失败",
+            9: "控制参数错误",
+            10: "控制状态错误",
+            11: "控制反馈错误",
+            12: "控制电机执行错误",
+            13: "电机适配层写入失败",
+        }
+        if snapshot.motor_test_active:
+            return "AT 电机测试仍占用推进器"
+        if snapshot.error:
+            return error_names.get(snapshot.error,
+                                   f"控制错误码 {snapshot.error}")
+        if snapshot.frame_count == 0:
+            return "未收到有效控制帧"
+        if not snapshot.link_active:
+            return "控制帧已收到，但控制任务判定链路超时"
+        if not snapshot.flags & FLAG_ARMED:
+            return "控制帧已收到，但 FLAGS 未解锁"
+        if snapshot.bits == 0 and snapshot.complete_count > 0:
+            return "控制链路完整"
+        if snapshot.progress_age_ms < 200:
+            return "控制链路正在处理"
+        stages = (
+            (0, "未识别第一帧头 0xAA"),
+            (1, "未识别第二帧头 0x55"),
+            (2, "控制帧头校验未通过"),
+            (3, "CRC 校验未通过"),
+            (4, "未识别为控制消息"),
+            (5, "控制负载校验未通过"),
+            (6, "控制帧未进入队列"),
+            (7, "控制任务未取出控制帧"),
+            (8, "控制任务链路未激活"),
+            (9, "控制帧未携带解锁标志"),
+            (10, "AT 电机测试占用未释放"),
+            (11, "未读到传感器反馈"),
+            (12, "PID 或混控未完成"),
+        )
+        for bit, description in stages:
+            if not snapshot.bits & (1 << bit):
+                return description
+        for motor in range(8):
+            if not snapshot.bits & (1 << (16 + motor)):
+                return f"第 {motor + 1} 路电机写入未完成"
+        return f"控制链位图异常 0x{snapshot.bits:08X}"
+
+    @staticmethod
+    def _describe_i2c_test(snapshot: TestI2cSnapshot) -> str:
+        error_names = {
+            1: "I2C 互斥锁获取失败",
+            2: "I2C HAL 传输失败",
+            3: "I2C DMA 启动失败",
+            4: "I2C DMA 等待超时",
+            5: "I2C DMA 返回失败",
+            6: "I2C 互斥锁释放失败",
+        }
+        if snapshot.error:
+            return error_names.get(snapshot.error,
+                                   f"I2C 错误码 {snapshot.error}")
+        if snapshot.bits and snapshot.progress_age_ms >= 200:
+            stages = (
+                (0, "I2C 请求尚未开始"),
+                (1, "I2C 卡在互斥锁获取"),
+                (2, "I2C 卡在 HAL 传输启动"),
+                (3, "I2C 卡在传输完成等待"),
+                (4, "I2C 卡在互斥锁释放"),
+            )
+            for bit, description in stages:
+                if not snapshot.bits & (1 << bit):
+                    return description
+        if snapshot.bits:
+            return "I2C 事务正在处理"
+        if snapshot.failure_count:
+            return (f"I2C 当前空闲，历史失败 {snapshot.failure_count} 次，"
+                    f"最近位图 0x{snapshot.failure_bits:02X}")
+        return "I2C 链路正常"
+
+    def _complete_test_request(self) -> None:
+        control = self.test_control_snapshot
+        i2c = self.test_i2c_snapshot
+        if control is None or i2c is None:
+            self._test_request_failed("诊断应答不完整")
+            return
+        control_text = self._describe_control_test(control)
+        i2c_text = self._describe_i2c_test(i2c)
+        test_ok = control_text == "控制链路完整" and not i2c.error \
+            and not i2c.bits
+        self.test_status.setText("TEST 正常" if test_ok else "TEST 查看日志")
+        self.test_status.setToolTip(f"{control_text}；{i2c_text}")
+        self.log(
+            f"TEST 控制：{control_text}；BITS=0x{control.bits:08X}，"
+            f"FLAGS=0x{control.flags:02X}，AXIS={control.axis}，"
+            f"OUT={control.motor_output}，FRAMES={control.frame_count}，"
+            f"DONE={control.complete_count}")
+        self.log(
+            f"TEST I2C：{i2c_text}；BITS=0x{i2c.bits:02X}，"
+            f"LAST=0x{i2c.failure_bits:02X}，DONE={i2c.complete_count}，"
+            f"FAIL={i2c.failure_count}")
+        self.test_pending = False
+        self.test_pending_deadline = 0.0
+        self.test_control_snapshot = None
+        self.test_i2c_snapshot = None
+        self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
+
+    def _handle_test_at_line(self, line: str) -> bool:
+        if not self.test_pending:
+            return False
+        if line.startswith("+TESTCTRL:"):
+            try:
+                self.test_control_snapshot = parse_test_control_line(line)
+            except ValueError as exc:
+                self._test_request_failed(str(exc))
+            return True
+        if line.startswith("+TESTI2C:"):
+            try:
+                self.test_i2c_snapshot = parse_test_i2c_line(line)
+            except ValueError as exc:
+                self._test_request_failed(str(exc))
+            return True
+        if line == "OK":
+            self._complete_test_request()
+            return True
+        if line.startswith("ERROR:"):
+            self._test_request_failed(line)
+            return True
+        return False
+
+    def _test_tick(self, now: float) -> None:
+        if self.test_pending:
+            if now >= self.test_pending_deadline:
+                self._test_request_failed("等待 AT 应答超时")
+            return
+        if (not self.test_enabled or self.transport is None or
+                now < self.next_test_query):
+            return
+        if (self.firmware_active or
+                self.pending_parameter_request is not None or
+                self.parameter_requests or self.motor_test_active or
+                self.motor_pending_operation is not None or
+                self.sensor_pending):
+            return
+        self.transport.send(build_test_query_command())
+        self.test_pending = True
+        self.test_pending_deadline = now + TEST_REQUEST_TIMEOUT_S
+        self.test_control_snapshot = None
+        self.test_i2c_snapshot = None
+        self.test_status.setText("TEST 查询中")
+
     def query_sensor(self) -> None:
         if self.transport is None:
             self.log("传感器查询失败：通信链路未连接")
@@ -755,6 +972,9 @@ class AuvStationWindow(QMainWindow):
             return
         if self.sensor_pending:
             self.log("传感器查询失败：上一条查询尚未完成")
+            return
+        if self.test_pending:
+            self.log("传感器查询失败：TEST 查询尚未完成")
             return
         try:
             self.transport.send(build_sensor_query_command())
@@ -843,6 +1063,9 @@ class AuvStationWindow(QMainWindow):
             return False
         if self.sensor_pending:
             self.log("电机测试失败：传感器查询尚未完成")
+            return False
+        if self.test_pending:
+            self.log("电机测试失败：TEST 查询尚未完成")
             return False
         return True
 
@@ -973,6 +1196,7 @@ class AuvStationWindow(QMainWindow):
                 self.pending_parameter_request is None and
                 not self.parameter_requests and
                 not self.sensor_pending and
+                not self.test_pending and
                 now >= self.next_motor_keepalive):
             self._send_motor_request(
                 "keepalive",
@@ -1180,6 +1404,9 @@ class AuvStationWindow(QMainWindow):
         if self.sensor_pending:
             self.log("参数操作失败：传感器查询尚未完成")
             return False
+        if self.test_pending:
+            self.log("参数操作失败：TEST 查询尚未完成")
+            return False
         return True
 
     def _pid_config_from_row(self, row: int) -> PidConfig:
@@ -1268,6 +1495,8 @@ class AuvStationWindow(QMainWindow):
         self._at_line_received(event.text)
 
     def _at_line_received(self, line: str) -> None:
+        if self._handle_test_at_line(line):
+            return
         if self._handle_sensor_at_line(line):
             return
         if self._handle_motor_at_line(line):
@@ -1334,6 +1563,7 @@ class AuvStationWindow(QMainWindow):
         self.serial_combo.blockSignals(False)
 
     def refresh_joysticks(self) -> None:
+        self.previous_pressed_button_ids.clear()
         if self.joystick is not None:
             self.joystick.quit()
             self.joystick = None
@@ -1360,6 +1590,7 @@ class AuvStationWindow(QMainWindow):
             index = self.joystick_combo.currentData()
             self.joystick = pygame.joystick.Joystick(index)
             self.joystick.init()
+            self.previous_pressed_button_ids.clear()
             self.gamepad_status.setText("手柄已连接")
             self.log(f"手柄：{self.joystick.get_name()}")
         except pygame.error as exc:
@@ -1431,6 +1662,7 @@ class AuvStationWindow(QMainWindow):
     def disconnect(self) -> None:
         transport = self.transport
         self.transport = None
+        self._set_test_enabled(False)
         self.parameter_requests.clear()
         self.pending_parameter_request = None
         self.pending_parameter_deadline = 0.0
@@ -1540,6 +1772,16 @@ class AuvStationWindow(QMainWindow):
             "lb": count > 4 and bool(self.joystick.get_button(4)),
             "rb": count > 5 and bool(self.joystick.get_button(5)),
         }
+        pressed_button_ids = {
+            index for index in range(count)
+            if bool(self.joystick.get_button(index))
+        }
+        new_button_ids = sorted(
+            pressed_button_ids - self.previous_pressed_button_ids)
+        if self.test_enabled and new_button_ids:
+            button_text = ", ".join(str(index) for index in new_button_ids)
+            self.gamepad_status.setText(f"手柄按键 {button_text}")
+            self.log(f"TEST 手柄按键编号：{button_text}")
         if current["start"] and not self.previous_buttons["start"]:
             self.arm()
         if current["back"] and not self.previous_buttons["back"]:
@@ -1549,6 +1791,7 @@ class AuvStationWindow(QMainWindow):
         if current["rb"] and not self.previous_buttons["rb"]:
             self.gear_buttons[min(2, self._gear() + 1)].setChecked(True)
         self.previous_buttons = current
+        self.previous_pressed_button_ids = pressed_button_ids
 
     def _control_tick(self) -> None:
         try:
@@ -1585,6 +1828,7 @@ class AuvStationWindow(QMainWindow):
                 self._send_next_parameter_request()
                 self._motor_tick(time.monotonic())
                 self._sensor_tick(time.monotonic())
+                self._test_tick(time.monotonic())
                 self.send_times.append(time.monotonic())
             except Exception as exc:
                 self.log(f"发送失败：{exc}")

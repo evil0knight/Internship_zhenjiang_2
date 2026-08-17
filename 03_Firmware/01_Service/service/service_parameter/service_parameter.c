@@ -48,9 +48,9 @@
 #define SERVICE_PARAMETER_INT16_MIN        (-32768.0F)
 
 #ifdef I2C_DIAGNOSTIC_TEST
-#define SERVICE_PARAMETER_I2C_LOG_SIZE          384U
-#define SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS   1000U
-#define SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS 200U
+#define SERVICE_PARAMETER_I2C_LOG_SIZE        192U
+#define SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS 1000U
+#define SERVICE_PARAMETER_I2C_STUCK_MS         200U
 #endif
 
 #define SERVICE_PARAMETER_COMMAND_AT       "AT"
@@ -58,6 +58,7 @@
 #define SERVICE_PARAMETER_COMMAND_MOTOR_Q  "AT+MOTOR?"
 #define SERVICE_PARAMETER_COMMAND_MSTOP    "AT+MSTOP"
 #define SERVICE_PARAMETER_COMMAND_SENSOR_Q "AT+SENSOR?"
+#define SERVICE_PARAMETER_COMMAND_TEST_Q   "AT+TEST?"
 #define SERVICE_PARAMETER_COMMAND_PID_SET  "AT+PIDSET="
 #define SERVICE_PARAMETER_COMMAND_PID_GET  "AT+PIDGET="
 #define SERVICE_PARAMETER_COMMAND_PID_GET_Q "AT+PIDGET?"
@@ -142,6 +143,10 @@ static void service_parameter_handle_motor_stop(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_sensor_query(
     const service_uart_at_message_t *p_message);
+#ifdef AT_TEST
+static void service_parameter_handle_test_query(
+    const service_uart_at_message_t *p_message);
+#endif
 static void service_parameter_handle_pid_set(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_pid_get(
@@ -214,11 +219,13 @@ static int16_t g_motor_speed[SERVICE_PARAMETER_MOTOR_COUNT] = {0};
 static bool g_motor_command_is_active = false;
 static uint32_t g_last_motor_command_ms = 0U;
 static char g_parameter_response[SERVICE_PARAMETER_RESPONSE_SIZE] = {0};
+#ifdef AT_TEST
+static char g_test_response[400] = {0};
+#endif
 #ifdef I2C_DIAGNOSTIC_TEST
 static char g_i2c_diagnostic_log[SERVICE_PARAMETER_I2C_LOG_SIZE] = {0};
 static uint32_t g_i2c_last_failure_count = 0U;
 static uint32_t g_i2c_last_log_ms = 0U;
-static bool g_i2c_fault_reported = false;
 #endif
 
 static const service_parameter_pid_loop_entry_t g_pid_loop_table[] =
@@ -279,6 +286,13 @@ static const service_parameter_command_entry_t g_command_table[] =
         SERVICE_PARAMETER_MATCH_EXACT,
         service_parameter_handle_sensor_query
     },
+#ifdef AT_TEST
+    {
+        SERVICE_PARAMETER_COMMAND_TEST_Q,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_test_query
+    },
+#endif
     {
         SERVICE_PARAMETER_COMMAND_PID_SET,
         SERVICE_PARAMETER_MATCH_PREFIX,
@@ -335,7 +349,6 @@ bool service_parameter_init(
 #ifdef I2C_DIAGNOSTIC_TEST
     g_i2c_last_failure_count = 0U;
     g_i2c_last_log_ms = 0U;
-    g_i2c_fault_reported = false;
 #endif
     return true;
 }
@@ -356,9 +369,6 @@ void service_parameter_deinit(void)
 
     service_parameter_motor_clear();
     g_parameter_queue = NULL;
-#ifdef I2C_DIAGNOSTIC_TEST
-    g_i2c_fault_reported = false;
-#endif
 }
 
 /**
@@ -644,6 +654,92 @@ static void service_parameter_handle_sensor_query(
     (void)service_uart_send_text(g_parameter_response);
 }
 
+#ifdef AT_TEST
+/**
+ * @brief Return control-path and I2C diagnostic snapshots.
+ *        返回控制链路与 I2C 诊断快照。
+ * @param[in] p_message Complete AT command message.
+ * @return None.
+ */
+static void service_parameter_handle_test_query(
+    const service_uart_at_message_t * const p_message)
+{
+    service_control_diagnostic_snapshot_t control = {0};
+    uint32_t i2c_age_ms = 0U;
+    int text_length = 0;
+
+    (void)p_message;
+    if (!service_control_diagnostic_snapshot_get(&control))
+    {
+        (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+        return;
+    }
+
+    text_length = snprintf(
+        g_test_response,
+        sizeof(g_test_response),
+        "+TESTCTRL:BITS=0x%08lX,ERR=%lu,EXEC=%lu,AGE=%lu,"
+        "SEQ=%u,FLAGS=0x%02X,CMD_AGE=%lu,LINK=%u,TEST=%u,"
+        "AXIS=%d/%d/%d/%d,FB=%u,IMU_AGE=%lu,DEPTH_AGE=%lu,"
+        "OUT=%d/%d/%d/%d/%d/%d/%d/%d,FRAMES=%lu,DONE=%lu\r\n",
+        (unsigned long)control.bits,
+        (unsigned long)control.error,
+        (unsigned long)control.execute_status,
+        (unsigned long)control.progress_age_ms,
+        (unsigned int)control.sequence,
+        (unsigned int)control.flags,
+        (unsigned long)control.command_age_ms,
+        control.link_active ? 1U : 0U,
+        control.motor_test_active ? 1U : 0U,
+        (int)control.axis[0],
+        (int)control.axis[1],
+        (int)control.axis[2],
+        (int)control.axis[3],
+        control.feedback_valid ? 1U : 0U,
+        (unsigned long)control.imu_age_ms,
+        (unsigned long)control.depth_age_ms,
+        (int)control.motor_output[0],
+        (int)control.motor_output[1],
+        (int)control.motor_output[2],
+        (int)control.motor_output[3],
+        (int)control.motor_output[4],
+        (int)control.motor_output[5],
+        (int)control.motor_output[6],
+        (int)control.motor_output[7],
+        (unsigned long)control.frame_count,
+        (unsigned long)control.complete_count);
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_test_response) <= text_length) ||
+        !service_uart_send_text(g_test_response))
+    {
+        return;
+    }
+
+    i2c_age_ms = osKernelGetTickCount() - g_i2c_debug_progress_ms;
+    text_length = snprintf(
+        g_test_response,
+        sizeof(g_test_response),
+        "+TESTI2C:BITS=0x%02lX,LAST_BITS=0x%02lX,ERR=%lu,"
+        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu\r\n",
+        (unsigned long)g_i2c_debug_bits,
+        (unsigned long)g_i2c_debug_failure_bits,
+        (unsigned long)g_i2c_debug_error,
+        (unsigned long)g_i2c_debug_failure_operation,
+        (unsigned long)g_i2c_debug_hal_status,
+        (unsigned long)i2c_age_ms,
+        (unsigned long)g_i2c_debug_complete_count,
+        (unsigned long)g_i2c_debug_failure_count);
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_test_response) <= text_length) ||
+        !service_uart_send_text(g_test_response))
+    {
+        return;
+    }
+
+    (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+}
+#endif
+
 /**
  * @brief Parse and update one field of one PID loop
  *        解析并修改一个 PID 环中的一个参数
@@ -881,6 +977,9 @@ static void service_parameter_handle_help_query(
         "\r\nAT+PIDSET=<LOOP>,<FIELD>,<VALUE>,"
         "\r\nAT+PIDGET=<LOOP>,<FIELD>,"
         "\r\nAT+PIDGET=<LOOP>,\r\nAT+PIDGET?,"
+#ifdef AT_TEST
+        "\r\nAT+TEST?,"
+#endif
         "\r\nAT+FWUPDATE,"
         "\r\nAT+HELP,\r\nAT+HELP?\r\nOK\r\n");
 }
@@ -1559,66 +1658,19 @@ static void service_parameter_check_motor_timeout(void)
 #ifdef I2C_DIAGNOSTIC_TEST
 static void service_parameter_check_i2c_diagnostic(void)
 {
-    core_i2c_diagnostic_t diagnostic = {0};
     uint32_t now_ms = osKernelGetTickCount();
-    bool new_failure = false;
-    bool log_due = false;
-    const char *p_event = NULL;
+    uint32_t progress_age_ms = now_ms - g_i2c_debug_progress_ms;
+    bool new_failure =
+        (g_i2c_debug_failure_count != g_i2c_last_failure_count);
+    bool stuck = (0U != g_i2c_debug_bits) &&
+        (SERVICE_PARAMETER_I2C_STUCK_MS <= progress_age_ms);
     int text_length = 0;
 
-    if (!core_i2c_get_diagnostic(
-            CORE_I2C_BUS_1, &diagnostic))
-    {
-        return;
-    }
-
-    new_failure = (diagnostic.failure_count !=
-        g_i2c_last_failure_count);
-    g_i2c_last_failure_count = diagnostic.failure_count;
-
-    if (diagnostic.fault_active)
-    {
-        log_due = !g_i2c_fault_reported ||
-            ((now_ms - g_i2c_last_log_ms) >=
-             SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS);
-        p_event = "FAULT";
-    }
-    else if (g_i2c_fault_reported &&
-             ((now_ms - diagnostic.last_failure_ms) >=
-              SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS))
-    {
-        if ((0U == g_i2c_last_log_ms) ||
-            ((now_ms - g_i2c_last_log_ms) >=
-             SERVICE_PARAMETER_I2C_RECOVERY_STABLE_MS))
-        {
-            text_length = snprintf(
-                g_i2c_diagnostic_log,
-                sizeof(g_i2c_diagnostic_log),
-                "+I2CDBG:RECOVERED,OK=%lu,FAIL=%lu,"
-                "LAST_FAIL_MS=%lu\r\n",
-                (unsigned long)diagnostic.success_count,
-                (unsigned long)diagnostic.failure_count,
-                (unsigned long)diagnostic.last_failure_ms);
-            g_i2c_last_log_ms = now_ms;
-            if ((0 < text_length) &&
-                ((int)sizeof(g_i2c_diagnostic_log) > text_length) &&
-                service_uart_send_text(g_i2c_diagnostic_log))
-            {
-                g_i2c_fault_reported = false;
-            }
-        }
-        return;
-    }
-    else if (new_failure &&
-             ((0U == g_i2c_last_log_ms) ||
-              ((now_ms - g_i2c_last_log_ms) >=
-               SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS)))
-    {
-        log_due = true;
-        p_event = "TRANSIENT";
-    }
-
-    if (!log_due || (NULL == p_event))
+    g_i2c_last_failure_count = g_i2c_debug_failure_count;
+    if ((!new_failure && !stuck) ||
+        ((0U != g_i2c_last_log_ms) &&
+         ((now_ms - g_i2c_last_log_ms) <
+          SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS)))
     {
         return;
     }
@@ -1626,38 +1678,17 @@ static void service_parameter_check_i2c_diagnostic(void)
     text_length = snprintf(
         g_i2c_diagnostic_log,
         sizeof(g_i2c_diagnostic_log),
-        "+I2CDBG:%s,OP=%lu,WHY=%lu,CORE=%lu,HAL=%lu,"
-        "HSTATE=0x%lX,HERR=0x%lX,DMA=%lu,OWNER=0x%lX,"
-        "STREAK=%lu\r\n"
-        "+I2CDBG:COUNT,OK=%lu,FAIL=%lu,MTX_TO=%lu,REL=%lu,"
-        "BUSY=%lu,TIMEOUT=%lu,HAL_ERR=%lu,DMA_START=%lu,"
-        "DMA_WAIT=%lu,REC=%lu,REC_FAIL=%lu\r\n",
-        p_event,
-        (unsigned long)diagnostic.last_operation,
-        (unsigned long)diagnostic.last_reason,
-        (unsigned long)diagnostic.last_core_status,
-        (unsigned long)diagnostic.last_hal_status,
-        (unsigned long)diagnostic.hal_state,
-        (unsigned long)diagnostic.hal_error,
-        (unsigned long)diagnostic.dma_state,
-        (unsigned long)diagnostic.mutex_owner,
-        (unsigned long)diagnostic.consecutive_failures,
-        (unsigned long)diagnostic.success_count,
-        (unsigned long)diagnostic.failure_count,
-        (unsigned long)diagnostic.mutex_timeout_count,
-        (unsigned long)diagnostic.mutex_release_failure_count,
-        (unsigned long)diagnostic.hal_busy_count,
-        (unsigned long)diagnostic.hal_timeout_count,
-        (unsigned long)diagnostic.hal_error_count,
-        (unsigned long)diagnostic.dma_start_failure_count,
-        (unsigned long)diagnostic.dma_wait_timeout_count,
-        (unsigned long)diagnostic.recovery_attempt_count,
-        (unsigned long)diagnostic.recovery_failure_count);
+        "+I2CDBG:BITS=0x%02lX,LAST_BITS=0x%02lX,ERR=%lu,"
+        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu\r\n",
+        (unsigned long)g_i2c_debug_bits,
+        (unsigned long)g_i2c_debug_failure_bits,
+        (unsigned long)g_i2c_debug_error,
+        (unsigned long)g_i2c_debug_failure_operation,
+        (unsigned long)g_i2c_debug_hal_status,
+        (unsigned long)progress_age_ms,
+        (unsigned long)g_i2c_debug_complete_count,
+        (unsigned long)g_i2c_debug_failure_count);
     g_i2c_last_log_ms = now_ms;
-    if (diagnostic.fault_active)
-    {
-        g_i2c_fault_reported = true;
-    }
     if ((0 < text_length) &&
         ((int)sizeof(g_i2c_diagnostic_log) > text_length))
     {

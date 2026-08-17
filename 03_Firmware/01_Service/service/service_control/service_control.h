@@ -29,6 +29,28 @@ typedef struct
     pid_auv_control_config_t control_config;          // 控制系统初始配置
 } service_control_input_arg_t; // ControlTask 的全部输入资源
 
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+typedef struct
+{
+    uint32_t bits;
+    uint32_t error;
+    uint32_t execute_status;
+    uint32_t progress_age_ms;
+    uint32_t command_age_ms;
+    uint32_t imu_age_ms;
+    uint32_t depth_age_ms;
+    uint32_t frame_count;
+    uint32_t complete_count;
+    uint16_t sequence;
+    uint8_t flags;
+    bool link_active;
+    bool motor_test_active;
+    bool feedback_valid;
+    int16_t axis[4];
+    int16_t motor_output[PID_AUV_CONTROL_MOTOR_COUNT];
+} service_control_diagnostic_snapshot_t;
+#endif
+
 /**
  * @brief Initialize and mount the AUV control task resources
  *        初始化并挂载 AUV 控制任务资源
@@ -75,6 +97,11 @@ pid_auv_control_status_t service_control_pid_config_set(
 
 /** Temporarily give direct AT motor testing exclusive thruster ownership. */
 void service_control_motor_test_set_active(bool active);
+
+#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+bool service_control_diagnostic_snapshot_get(
+    service_control_diagnostic_snapshot_t *p_snapshot);
+#endif
 
 /**
  * @brief Run the periodic AUV control task

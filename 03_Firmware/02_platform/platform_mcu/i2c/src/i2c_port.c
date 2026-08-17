@@ -22,6 +22,9 @@
 #include "cmsis_os2.h"
 #include "i2c.h"
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include <stddef.h>
 
 //******************************** Includes *********************************//
@@ -29,10 +32,6 @@
 //******************************** Defines **********************************//
 
 #define CORE_I2C_ABORT_TIMEOUT_MS          5U
-
-#ifdef I2C_DIAGNOSTIC_TEST
-#define CORE_I2C_DIAG_HAL_STATUS_NONE      UINT32_MAX
-#endif
 
 typedef enum
 {
@@ -70,8 +69,16 @@ static core_i2c_port_t g_i2c_port[CORE_I2C_BUS_MAX] =
 };
 
 #ifdef I2C_DIAGNOSTIC_TEST
-static volatile core_i2c_diagnostic_t
-    g_i2c_diagnostic[CORE_I2C_BUS_MAX] = {0};
+volatile uint32_t g_i2c_debug_operation = CORE_I2C_DEBUG_OPERATION_NONE;
+volatile uint32_t g_i2c_debug_bits = 0U;
+volatile uint32_t g_i2c_debug_error = CORE_I2C_DEBUG_ERROR_NONE;
+volatile uint32_t g_i2c_debug_failure_operation =
+    CORE_I2C_DEBUG_OPERATION_NONE;
+volatile uint32_t g_i2c_debug_failure_bits = 0U;
+volatile uint32_t g_i2c_debug_hal_status = UINT32_MAX;
+volatile uint32_t g_i2c_debug_progress_ms = 0U;
+volatile uint32_t g_i2c_debug_complete_count = 0U;
+volatile uint32_t g_i2c_debug_failure_count = 0U;
 #endif
 
 //******************************** Variables ********************************//
@@ -79,16 +86,46 @@ static volatile core_i2c_diagnostic_t
 //******************************** Functions ********************************//
 
 #ifdef I2C_DIAGNOSTIC_TEST
-static void core_i2c_diagnostic_record_success(
-    core_i2c_bus_t bus,
-    core_i2c_diagnostic_operation_t operation,
-    HAL_StatusTypeDef hal_status);
-static void core_i2c_diagnostic_record_failure(
-    core_i2c_bus_t bus,
-    core_i2c_diagnostic_operation_t operation,
-    core_i2c_diagnostic_reason_t reason,
-    core_i2c_status_t core_status,
-    uint32_t hal_status);
+static void core_i2c_debug_mark(const uint32_t bits)
+{
+    taskENTER_CRITICAL();
+    g_i2c_debug_bits |= bits;
+    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+static void core_i2c_debug_begin(
+    const core_i2c_debug_operation_t operation)
+{
+    taskENTER_CRITICAL();
+    g_i2c_debug_operation = (uint32_t)operation;
+    g_i2c_debug_bits = CORE_I2C_DEBUG_BIT_REQUEST;
+    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+static void core_i2c_debug_fail(
+    const core_i2c_debug_error_t error,
+    const uint32_t hal_status)
+{
+    taskENTER_CRITICAL();
+    g_i2c_debug_failure_operation = g_i2c_debug_operation;
+    g_i2c_debug_failure_bits = g_i2c_debug_bits;
+    g_i2c_debug_error = (uint32_t)error;
+    g_i2c_debug_hal_status = hal_status;
+    g_i2c_debug_failure_count++;
+    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+static void core_i2c_debug_complete(void)
+{
+    taskENTER_CRITICAL();
+    g_i2c_debug_complete_count++;
+    g_i2c_debug_bits = 0U;
+    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    taskEXIT_CRITICAL();
+}
 #endif
 
 /**
@@ -117,91 +154,6 @@ static uint32_t core_i2c_timeout_to_ticks(const uint32_t timeout_ms)
         ? UINT32_MAX
         : (uint32_t)timeout_ticks;
 }
-
-#ifdef I2C_DIAGNOSTIC_TEST
-static void core_i2c_diagnostic_record_success(
-    const core_i2c_bus_t bus,
-    const core_i2c_diagnostic_operation_t operation,
-    const HAL_StatusTypeDef hal_status)
-{
-    volatile core_i2c_diagnostic_t *p_diagnostic = NULL;
-
-    if (CORE_I2C_BUS_MAX <= bus)
-    {
-        return;
-    }
-    p_diagnostic = &g_i2c_diagnostic[bus];
-    if (p_diagnostic->fault_active)
-    {
-        p_diagnostic->event_sequence++;
-    }
-    p_diagnostic->success_count++;
-    p_diagnostic->consecutive_failures = 0U;
-    p_diagnostic->last_success_ms = osKernelGetTickCount();
-    p_diagnostic->last_operation = operation;
-    p_diagnostic->last_core_status = CORE_I2C_OK;
-    p_diagnostic->last_hal_status = (uint32_t)hal_status;
-    p_diagnostic->fault_active = false;
-}
-
-static void core_i2c_diagnostic_record_failure(
-    const core_i2c_bus_t bus,
-    const core_i2c_diagnostic_operation_t operation,
-    const core_i2c_diagnostic_reason_t reason,
-    const core_i2c_status_t core_status,
-    const uint32_t hal_status)
-{
-    volatile core_i2c_diagnostic_t *p_diagnostic = NULL;
-
-    if (CORE_I2C_BUS_MAX <= bus)
-    {
-        return;
-    }
-    p_diagnostic = &g_i2c_diagnostic[bus];
-    p_diagnostic->event_sequence++;
-    p_diagnostic->failure_count++;
-    p_diagnostic->consecutive_failures++;
-    p_diagnostic->last_failure_ms = osKernelGetTickCount();
-    p_diagnostic->last_operation = operation;
-    p_diagnostic->last_reason = reason;
-    p_diagnostic->last_core_status = core_status;
-    p_diagnostic->last_hal_status = hal_status;
-    p_diagnostic->fault_active = true;
-
-    if (CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT == reason)
-    {
-        p_diagnostic->mutex_timeout_count++;
-    }
-    else if (CORE_I2C_DIAG_REASON_MUTEX_RELEASE == reason)
-    {
-        p_diagnostic->mutex_release_failure_count++;
-    }
-    else if (CORE_I2C_DIAG_REASON_DMA_START == reason)
-    {
-        p_diagnostic->dma_start_failure_count++;
-    }
-    else if (CORE_I2C_DIAG_REASON_DMA_RECOVERY == reason)
-    {
-        p_diagnostic->recovery_failure_count++;
-    }
-
-    if (CORE_I2C_DIAG_HAL_STATUS_NONE != hal_status)
-    {
-        if ((uint32_t)HAL_BUSY == hal_status)
-        {
-            p_diagnostic->hal_busy_count++;
-        }
-        else if ((uint32_t)HAL_TIMEOUT == hal_status)
-        {
-            p_diagnostic->hal_timeout_count++;
-        }
-        else if ((uint32_t)HAL_OK != hal_status)
-        {
-            p_diagnostic->hal_error_count++;
-        }
-    }
-}
-#endif
 
 /**
  * @brief Takes the mutex registered for one hardware I2C bus.
@@ -406,38 +358,6 @@ void core_i2c_register_dma_semaphore(
     }
 }
 
-#ifdef I2C_DIAGNOSTIC_TEST
-bool core_i2c_get_diagnostic(
-    const core_i2c_bus_t bus,
-    core_i2c_diagnostic_t * const p_diagnostic)
-{
-    core_i2c_port_t *p_port = NULL;
-    osThreadId_t mutex_owner = NULL;
-
-    if ((CORE_I2C_BUS_MAX <= bus) || (NULL == p_diagnostic))
-    {
-        return false;
-    }
-    p_port = &g_i2c_port[bus];
-    *p_diagnostic = g_i2c_diagnostic[bus];
-    p_diagnostic->dma_state = (uint32_t)p_port->dma_state;
-    if (NULL != p_port->p_i2c_handle)
-    {
-        p_diagnostic->hal_state = (uint32_t)HAL_I2C_GetState(
-            p_port->p_i2c_handle);
-        p_diagnostic->hal_error = HAL_I2C_GetError(
-            p_port->p_i2c_handle);
-    }
-    if (NULL != p_port->p_mutex_handle)
-    {
-        mutex_owner = osMutexGetOwner(
-            (osMutexId_t)p_port->p_mutex_handle);
-    }
-    p_diagnostic->mutex_owner = (uintptr_t)mutex_owner;
-    return true;
-}
-#endif
-
 /**
  * @brief Checks whether one hardware I2C bus is ready.
  * @param[in] bus Target I2C bus.
@@ -492,55 +412,63 @@ core_i2c_status_t core_i2c_write(
         return CORE_I2C_ERROR_PARAMETERS;
     }
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_WRITE);
+#endif
     status = core_i2c_take_mutex(bus, timeout_ms);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_WRITE,
-            CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
-            status,
-            CORE_I2C_DIAG_HAL_STATUS_NONE);
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE, UINT32_MAX);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED);
+#endif
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_STARTED);
+#endif
     hal_status = HAL_I2C_Master_Transmit(
         g_i2c_port[bus].p_i2c_handle,
         device_address,
         (uint8_t *)p_data,
         data_size,
         timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    if (HAL_OK == hal_status)
+    {
+        core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_COMPLETE);
+    }
+    else
+    {
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_HAL_TRANSFER,
+            (uint32_t)hal_status);
+    }
+#endif
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_WRITE,
-            CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-            status,
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE,
             (uint32_t)hal_status);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_RELEASED);
+#endif
+
     status = core_i2c_convert_hal_status(hal_status);
 #ifdef I2C_DIAGNOSTIC_TEST
     if (CORE_I2C_OK == status)
     {
-        core_i2c_diagnostic_record_success(
-            bus, CORE_I2C_DIAG_OPERATION_WRITE, hal_status);
-    }
-    else
-    {
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_WRITE,
-            CORE_I2C_DIAG_REASON_HAL_TRANSFER,
-            status,
-            (uint32_t)hal_status);
+        core_i2c_debug_complete();
     }
 #endif
     return status;
@@ -573,55 +501,63 @@ core_i2c_status_t core_i2c_read(
         return CORE_I2C_ERROR_PARAMETERS;
     }
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_READ);
+#endif
     status = core_i2c_take_mutex(bus, timeout_ms);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_READ,
-            CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
-            status,
-            CORE_I2C_DIAG_HAL_STATUS_NONE);
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE, UINT32_MAX);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED);
+#endif
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_STARTED);
+#endif
     hal_status = HAL_I2C_Master_Receive(
         g_i2c_port[bus].p_i2c_handle,
         device_address,
         p_data,
         data_size,
         timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    if (HAL_OK == hal_status)
+    {
+        core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_COMPLETE);
+    }
+    else
+    {
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_HAL_TRANSFER,
+            (uint32_t)hal_status);
+    }
+#endif
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_READ,
-            CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-            status,
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE,
             (uint32_t)hal_status);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_RELEASED);
+#endif
+
     status = core_i2c_convert_hal_status(hal_status);
 #ifdef I2C_DIAGNOSTIC_TEST
     if (CORE_I2C_OK == status)
     {
-        core_i2c_diagnostic_record_success(
-            bus, CORE_I2C_DIAG_OPERATION_READ, hal_status);
-    }
-    else
-    {
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_READ,
-            CORE_I2C_DIAG_REASON_HAL_TRANSFER,
-            status,
-            (uint32_t)hal_status);
+        core_i2c_debug_complete();
     }
 #endif
     return status;
@@ -663,20 +599,25 @@ core_i2c_status_t core_i2c_mem_write(
         return CORE_I2C_ERROR_PARAMETERS;
     }
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_MEM_WRITE);
+#endif
     status = core_i2c_take_mutex(bus, timeout_ms);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_WRITE,
-            CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
-            status,
-            CORE_I2C_DIAG_HAL_STATUS_NONE);
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE, UINT32_MAX);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED);
+#endif
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_STARTED);
+#endif
     hal_status = HAL_I2C_Mem_Write(
         g_i2c_port[bus].p_i2c_handle,
         device_address,
@@ -685,35 +626,38 @@ core_i2c_status_t core_i2c_mem_write(
         (uint8_t *)p_data,
         data_size,
         timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    if (HAL_OK == hal_status)
+    {
+        core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_COMPLETE);
+    }
+    else
+    {
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_HAL_TRANSFER,
+            (uint32_t)hal_status);
+    }
+#endif
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_WRITE,
-            CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-            status,
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE,
             (uint32_t)hal_status);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_RELEASED);
+#endif
+
     status = core_i2c_convert_hal_status(hal_status);
 #ifdef I2C_DIAGNOSTIC_TEST
     if (CORE_I2C_OK == status)
     {
-        core_i2c_diagnostic_record_success(
-            bus, CORE_I2C_DIAG_OPERATION_MEM_WRITE, hal_status);
-    }
-    else
-    {
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_WRITE,
-            CORE_I2C_DIAG_REASON_HAL_TRANSFER,
-            status,
-            (uint32_t)hal_status);
+        core_i2c_debug_complete();
     }
 #endif
     return status;
@@ -750,12 +694,7 @@ core_i2c_status_t core_i2c_mem_read_dma(
     core_i2c_port_t *p_port = NULL;
     osSemaphoreId_t semaphore_handle = NULL;
     core_i2c_status_t status = CORE_I2C_OK;
-    HAL_StatusTypeDef hal_status = HAL_OK;
-#ifdef I2C_DIAGNOSTIC_TEST
-    core_i2c_diagnostic_reason_t diagnostic_reason =
-        CORE_I2C_DIAG_REASON_NONE;
-    uint32_t diagnostic_hal_status = CORE_I2C_DIAG_HAL_STATUS_NONE;
-#endif
+    HAL_StatusTypeDef hal_status = HAL_ERROR;
 
     if ((CORE_I2C_BUS_MAX <= bus) ||
         (NULL == p_data) ||
@@ -773,24 +712,29 @@ core_i2c_status_t core_i2c_mem_read_dma(
         return CORE_I2C_ERROR_PARAMETERS;
     }
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_MEM_READ_DMA);
+#endif
     status = core_i2c_take_mutex(bus, timeout_ms);
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_READ_DMA,
-            CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
-            status,
-            CORE_I2C_DIAG_HAL_STATUS_NONE);
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE, UINT32_MAX);
 #endif
         return status;
     }
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED);
+#endif
 
     core_i2c_drain_dma_semaphore(p_port);
     p_port->dma_device_address = device_address;
     p_port->dma_state = CORE_I2C_DMA_ACTIVE;
 
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_STARTED);
+#endif
     hal_status = HAL_I2C_Mem_Read_DMA(
         p_port->p_i2c_handle,
         device_address,
@@ -803,84 +747,70 @@ core_i2c_status_t core_i2c_mem_read_dma(
         p_port->dma_state = CORE_I2C_DMA_IDLE;
         status = core_i2c_give_mutex(bus);
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_READ_DMA,
-            CORE_I2C_DIAG_REASON_DMA_START,
-            CORE_I2C_ERROR_RESOURCE,
-            (uint32_t)hal_status);
-        if (CORE_I2C_OK != status)
+        if (CORE_I2C_OK == status)
         {
-            core_i2c_diagnostic_record_failure(
-                bus,
-                CORE_I2C_DIAG_OPERATION_MEM_READ_DMA,
-                CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-                status,
+            core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_RELEASED);
+            core_i2c_debug_fail(
+                CORE_I2C_DEBUG_ERROR_DMA_START,
+                (uint32_t)hal_status);
+        }
+        else
+        {
+            core_i2c_debug_fail(
+                CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE,
                 (uint32_t)hal_status);
         }
 #endif
         return CORE_I2C_ERROR_RESOURCE;
     }
-
     semaphore_handle = (osSemaphoreId_t)p_port->p_dma_semaphore_handle;
     if (osOK != osSemaphoreAcquire(
         semaphore_handle,
         core_i2c_timeout_to_ticks(timeout_ms)))
     {
-#ifdef I2C_DIAGNOSTIC_TEST
-        g_i2c_diagnostic[bus].dma_wait_timeout_count++;
-        g_i2c_diagnostic[bus].recovery_attempt_count++;
-        diagnostic_reason = CORE_I2C_DIAG_REASON_DMA_WAIT;
-#endif
         status = core_i2c_recover_dma_timeout(p_port);
 #ifdef I2C_DIAGNOSTIC_TEST
-        if (CORE_I2C_ERROR_RESOURCE == status)
-        {
-            diagnostic_reason = CORE_I2C_DIAG_REASON_DMA_RECOVERY;
-        }
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_DMA_WAIT,
+            (uint32_t)hal_status);
 #endif
     }
     else
     {
+#ifdef I2C_DIAGNOSTIC_TEST
+        core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_TRANSFER_COMPLETE);
+#endif
         status = (CORE_I2C_DMA_COMPLETE == p_port->dma_state)
             ? CORE_I2C_OK
             : CORE_I2C_ERROR_RESOURCE;
+        p_port->dma_state = CORE_I2C_DMA_IDLE;
 #ifdef I2C_DIAGNOSTIC_TEST
         if (CORE_I2C_OK != status)
         {
-            diagnostic_reason = CORE_I2C_DIAG_REASON_HAL_TRANSFER;
-            diagnostic_hal_status = (uint32_t)HAL_ERROR;
+            core_i2c_debug_fail(
+                CORE_I2C_DEBUG_ERROR_DMA_RESULT,
+                (uint32_t)hal_status);
         }
 #endif
-        p_port->dma_state = CORE_I2C_DMA_IDLE;
     }
 
     if (CORE_I2C_OK != core_i2c_give_mutex(bus))
     {
 #ifdef I2C_DIAGNOSTIC_TEST
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_READ_DMA,
-            CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-            CORE_I2C_ERROR_RESOURCE,
-            diagnostic_hal_status);
+        core_i2c_debug_fail(
+            CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE,
+            (uint32_t)hal_status);
 #endif
         return CORE_I2C_ERROR_RESOURCE;
     }
 #ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_mark(CORE_I2C_DEBUG_BIT_MUTEX_RELEASED);
+#endif
+
+#ifdef I2C_DIAGNOSTIC_TEST
     if (CORE_I2C_OK == status)
     {
-        core_i2c_diagnostic_record_success(
-            bus, CORE_I2C_DIAG_OPERATION_MEM_READ_DMA, HAL_OK);
-    }
-    else
-    {
-        core_i2c_diagnostic_record_failure(
-            bus,
-            CORE_I2C_DIAG_OPERATION_MEM_READ_DMA,
-            diagnostic_reason,
-            status,
-            diagnostic_hal_status);
+        core_i2c_debug_complete();
     }
 #endif
     return status;

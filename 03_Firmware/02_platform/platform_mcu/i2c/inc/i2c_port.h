@@ -18,12 +18,10 @@
 #ifndef I2C_PORT_H
 #define I2C_PORT_H
 
-/* Temporary fault instrumentation. Comment out for production firmware. */
-//#define I2C_DIAGNOSTIC_TEST
-
 //******************************** Includes *********************************//
 
-#include <stdbool.h>
+#include "service_test_config.h"
+
 #include <stdint.h>
 
 //******************************** Includes *********************************//
@@ -55,51 +53,42 @@ typedef enum
 #ifdef I2C_DIAGNOSTIC_TEST
 typedef enum
 {
-    CORE_I2C_DIAG_OPERATION_NONE = 0,
-    CORE_I2C_DIAG_OPERATION_WRITE,
-    CORE_I2C_DIAG_OPERATION_READ,
-    CORE_I2C_DIAG_OPERATION_MEM_WRITE,
-    CORE_I2C_DIAG_OPERATION_MEM_READ_DMA
-} core_i2c_diagnostic_operation_t;
+    CORE_I2C_DEBUG_OPERATION_NONE = 0,
+    CORE_I2C_DEBUG_OPERATION_WRITE,
+    CORE_I2C_DEBUG_OPERATION_READ,
+    CORE_I2C_DEBUG_OPERATION_MEM_WRITE,
+    CORE_I2C_DEBUG_OPERATION_MEM_READ_DMA
+} core_i2c_debug_operation_t;
 
 typedef enum
 {
-    CORE_I2C_DIAG_REASON_NONE = 0,
-    CORE_I2C_DIAG_REASON_MUTEX_TIMEOUT,
-    CORE_I2C_DIAG_REASON_MUTEX_RELEASE,
-    CORE_I2C_DIAG_REASON_HAL_TRANSFER,
-    CORE_I2C_DIAG_REASON_DMA_START,
-    CORE_I2C_DIAG_REASON_DMA_WAIT,
-    CORE_I2C_DIAG_REASON_DMA_RECOVERY
-} core_i2c_diagnostic_reason_t;
+    CORE_I2C_DEBUG_BIT_REQUEST = (1UL << 0),
+    CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED = (1UL << 1),
+    CORE_I2C_DEBUG_BIT_TRANSFER_STARTED = (1UL << 2),
+    CORE_I2C_DEBUG_BIT_TRANSFER_COMPLETE = (1UL << 3),
+    CORE_I2C_DEBUG_BIT_MUTEX_RELEASED = (1UL << 4)
+} core_i2c_debug_bit_t;
 
-typedef struct
+typedef enum
 {
-    uint32_t event_sequence;
-    uint32_t success_count;
-    uint32_t failure_count;
-    uint32_t mutex_timeout_count;
-    uint32_t mutex_release_failure_count;
-    uint32_t hal_busy_count;
-    uint32_t hal_timeout_count;
-    uint32_t hal_error_count;
-    uint32_t dma_start_failure_count;
-    uint32_t dma_wait_timeout_count;
-    uint32_t recovery_attempt_count;
-    uint32_t recovery_failure_count;
-    uint32_t consecutive_failures;
-    uint32_t last_success_ms;
-    uint32_t last_failure_ms;
-    uint32_t hal_state;
-    uint32_t hal_error;
-    uintptr_t mutex_owner;
-    core_i2c_diagnostic_operation_t last_operation;
-    core_i2c_diagnostic_reason_t last_reason;
-    core_i2c_status_t last_core_status;
-    uint32_t last_hal_status;
-    uint32_t dma_state;
-    bool fault_active;
-} core_i2c_diagnostic_t;
+    CORE_I2C_DEBUG_ERROR_NONE = 0,
+    CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE,
+    CORE_I2C_DEBUG_ERROR_HAL_TRANSFER,
+    CORE_I2C_DEBUG_ERROR_DMA_START,
+    CORE_I2C_DEBUG_ERROR_DMA_WAIT,
+    CORE_I2C_DEBUG_ERROR_DMA_RESULT,
+    CORE_I2C_DEBUG_ERROR_MUTEX_RELEASE
+} core_i2c_debug_error_t;
+
+extern volatile uint32_t g_i2c_debug_operation;
+extern volatile uint32_t g_i2c_debug_bits;
+extern volatile uint32_t g_i2c_debug_error;
+extern volatile uint32_t g_i2c_debug_failure_operation;
+extern volatile uint32_t g_i2c_debug_failure_bits;
+extern volatile uint32_t g_i2c_debug_hal_status;
+extern volatile uint32_t g_i2c_debug_progress_ms;
+extern volatile uint32_t g_i2c_debug_complete_count;
+extern volatile uint32_t g_i2c_debug_failure_count;
 #endif
 
 //******************************** Defines **********************************//
@@ -189,12 +178,6 @@ core_i2c_status_t core_i2c_mem_read_dma(
     uint8_t *p_data,
     uint16_t data_size,
     uint32_t timeout_ms);
-
-#ifdef I2C_DIAGNOSTIC_TEST
-bool core_i2c_get_diagnostic(
-    core_i2c_bus_t bus,
-    core_i2c_diagnostic_t *p_diagnostic);
-#endif
 
 //******************************** Declaring ********************************//
 

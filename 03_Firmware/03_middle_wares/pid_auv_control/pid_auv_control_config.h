@@ -27,8 +27,8 @@
  *          14 Thruster Mixer 推进器混控参数+引脚接线记录    line 178
  *          15 Operation Limits 操控限幅参数                line 208
  *          16 Safety Timeouts 安全超时参数                 line 221
- *          17 #define AT_TEST,#define SERVICE_CONTROL_LAND_TEST
- *             在03_Firmware\01_Service\service\service_control\service_control.c
+ *          17 Firmware test switches 固件测试开关统一位于
+ *             03_Firmware\01_Service\service\service_control\service_test_config.h
  *          18 #define MOTOR_SPEED_DEAD_BAND 65 电机死区设置在
  *             在03_Firmware\03_bsp\motor\driver\inc\bsp_motor_driver.h
  * 

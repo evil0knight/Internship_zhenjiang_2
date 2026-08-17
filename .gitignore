@@ -16,8 +16,14 @@
 *.lnp
 *.build_log.htm
 JLinkLog.txt
+JLinkSettings.ini
 *.uvguix.*
 *.uvguix.*.bak
+*.bin
+*.lst
+*.Bak
+Listings/
+Objects/
 
 # Build logs
 *_build.log
