@@ -49,6 +49,15 @@
 #define PID_AUV_CONTROL_STICK_SCALE   0.001F                // 摇杆指令比例
 #define PID_AUV_CONTROL_MIN_DT_S      0.001F                // 最小控制周期
 #define PID_AUV_CONTROL_MAX_DT_S      0.020F                // 最大控制周期
+#define PID_AUV_CONTROL_LEVEL_ROLL_DEG  1.45F               // 平底横滚基准
+#define PID_AUV_CONTROL_LEVEL_PITCH_DEG 4.65F               // 平底俯仰基准
+
+//**************** Surface Effect Compensation 水面效应补偿 *************//
+
+#define PID_AUV_CONTROL_PROPELLER_DIAMETER_M                0.065F
+#define PID_AUV_CONTROL_SURFACE_EFFECT_CRITICAL_DEPTH_RATIO  1.8F
+#define PID_AUV_CONTROL_MINIMUM_THRUST_EFFICIENCY            0.20F
+#define PID_AUV_CONTROL_PROPELLER_DEPTH_OFFSET_M              0.0F
 
 //**************** Common PID Parameters 公共 PID 参数 ********************//
 
@@ -79,13 +88,14 @@
 
 //**************** Depth Position PID 深度位置环参数 **********************//
 
-#define PID_AUV_CONTROL_DEPTH_POSITION_KP          0.5F // 比例系数
-#define PID_AUV_CONTROL_DEPTH_POSITION_KI          0.0F // 积分系数
+#define PID_AUV_CONTROL_DEPTH_POSITION_KP          4.0F // 比例系数
+#define PID_AUV_CONTROL_DEPTH_POSITION_KI          0.04F // 积分系数
 #define PID_AUV_CONTROL_DEPTH_POSITION_KD          0.0F // 微分系数
-#define PID_AUV_CONTROL_DEPTH_POSITION_MAX_OUTPUT  0.2F // 速度输出限幅
-#define PID_AUV_CONTROL_DEPTH_POSITION_INT_LIMIT   0.0F // 积分输出限幅
+#define PID_AUV_CONTROL_DEPTH_POSITION_MAX_OUTPUT  0.8F // 速度输出限幅
+#define PID_AUV_CONTROL_DEPTH_POSITION_INT_LIMIT   0.2F // 积分输出限幅
 #define PID_AUV_CONTROL_DEPTH_POSITION_IMPROVEMENTS              \
-    PID_CONTROLLER_IMPROVE_NONE // 改进功能
+    (PID_CONTROLLER_INTEGRAL_LIMIT |                             \
+     PID_CONTROLLER_TRAPEZOID_INTEGRAL) // 改进功能
 
 //**************** Depth Velocity PID 深度速度环参数 **********************//
 
@@ -111,11 +121,11 @@
 //******************** Roll Angle PID 横滚角度环参数 **********************//
 
 #define PID_AUV_CONTROL_ROLL_ANGLE_KP          3.0F  // 比例系数
-#define PID_AUV_CONTROL_ROLL_ANGLE_KI          0.0F  // 积分系数
+#define PID_AUV_CONTROL_ROLL_ANGLE_KI          0.03F  // 积分系数
 #define PID_AUV_CONTROL_ROLL_ANGLE_KD          0.0F  // 微分系数
 #define PID_AUV_CONTROL_ROLL_ANGLE_DEAD_BAND   1.0F  // 角度误差死区
 #define PID_AUV_CONTROL_ROLL_ANGLE_MAX_OUTPUT  60.0F // 角速度输出限幅
-#define PID_AUV_CONTROL_ROLL_ANGLE_INT_LIMIT   0.0F  // 积分输出限幅
+#define PID_AUV_CONTROL_ROLL_ANGLE_INT_LIMIT   10.0F  // 积分输出限幅
 #define PID_AUV_CONTROL_ROLL_ANGLE_IMPROVEMENTS                  \
     PID_CONTROLLER_IMPROVE_NONE // 改进功能
 
@@ -132,11 +142,11 @@
 //******************* Pitch Angle PID 俯仰角度环参数 **********************//
 
 #define PID_AUV_CONTROL_PITCH_ANGLE_KP          3.0F  // 比例系数
-#define PID_AUV_CONTROL_PITCH_ANGLE_KI          0.0F  // 积分系数
+#define PID_AUV_CONTROL_PITCH_ANGLE_KI          0.03F  // 积分系数
 #define PID_AUV_CONTROL_PITCH_ANGLE_KD          0.5F  // 微分系数
 #define PID_AUV_CONTROL_PITCH_ANGLE_DEAD_BAND   1.0F  // 角度误差死区
 #define PID_AUV_CONTROL_PITCH_ANGLE_MAX_OUTPUT  60.0F // 角速度输出限幅
-#define PID_AUV_CONTROL_PITCH_ANGLE_INT_LIMIT   0.0F  // 积分输出限幅
+#define PID_AUV_CONTROL_PITCH_ANGLE_INT_LIMIT   10.0F  // 积分输出限幅
 #define PID_AUV_CONTROL_PITCH_ANGLE_IMPROVEMENTS                 \
     PID_CONTROLLER_IMPROVE_NONE // 改进功能
 
@@ -153,21 +163,21 @@
 //******************** Yaw Angle PID 偏航角度环参数 ***********************//
 
 #define PID_AUV_CONTROL_YAW_ANGLE_KP          0.8F  // 比例系数
-#define PID_AUV_CONTROL_YAW_ANGLE_KI          0.0F  // 积分系数
+#define PID_AUV_CONTROL_YAW_ANGLE_KI          0.04F  // 积分系数
 #define PID_AUV_CONTROL_YAW_ANGLE_KD          0.0F  // 微分系数
-#define PID_AUV_CONTROL_YAW_ANGLE_DEAD_BAND   2.0F  // 角度误差死区
+#define PID_AUV_CONTROL_YAW_ANGLE_DEAD_BAND   0.5F  // 角度误差死区
 #define PID_AUV_CONTROL_YAW_ANGLE_MAX_OUTPUT  90.0F // 角速度输出限幅
-#define PID_AUV_CONTROL_YAW_ANGLE_INT_LIMIT   0.0F  // 积分输出限幅
+#define PID_AUV_CONTROL_YAW_ANGLE_INT_LIMIT   9.0F  // 积分输出限幅
 #define PID_AUV_CONTROL_YAW_ANGLE_IMPROVEMENTS                   \
     PID_CONTROLLER_IMPROVE_NONE // 改进功能
 
 //******************* Yaw Rate PID 偏航角速度环参数 ***********************//
 
 #define PID_AUV_CONTROL_YAW_RATE_KP          2.3F   // 比例系数
-#define PID_AUV_CONTROL_YAW_RATE_KI          0.0F   // 积分系数
+#define PID_AUV_CONTROL_YAW_RATE_KI          0.05F   // 积分系数
 #define PID_AUV_CONTROL_YAW_RATE_KD          0.0F   // 微分系数
 #define PID_AUV_CONTROL_YAW_RATE_MAX_OUTPUT  600.0F // 推力输出限幅
-#define PID_AUV_CONTROL_YAW_RATE_INT_LIMIT   0.0F   // 积分输出限幅
+#define PID_AUV_CONTROL_YAW_RATE_INT_LIMIT   80.0F   // 积分输出限幅
 #define PID_AUV_CONTROL_YAW_RATE_IMPROVEMENTS                    \
     PID_AUV_CONTROL_PID_ATTITUDE_INNER_IMPROVEMENTS // 改进功能
 

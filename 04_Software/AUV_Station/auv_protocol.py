@@ -124,6 +124,46 @@ class TestI2cSnapshot:
     progress_age_ms: int
     complete_count: int
     failure_count: int
+    recovery_count: int
+    recovery_failure_count: int
+    recovery_clock_pulses: int
+    scl: int
+    sda: int
+    busy: int
+
+
+@dataclass(frozen=True)
+class TestUartSnapshot:
+    last_error: int
+    error_count: int
+    overrun_count: int
+    framing_count: int
+    noise_count: int
+    parity_count: int
+    recovery_count: int
+    recovery_failure_count: int
+    recovery_pending: bool
+
+
+@dataclass(frozen=True)
+class TestAtSnapshot:
+    bits: int
+
+
+@dataclass(frozen=True)
+class TestStageSnapshot:
+    bits: int
+    stack_free_bytes: int
+
+
+@dataclass(frozen=True)
+class ParameterDebugSnapshot:
+    bits: int
+    loop_count: int
+    thread_state: int
+    stack_free_bytes: int
+    queue_count: int
+    queue_space: int
 
 
 @dataclass(frozen=True)
@@ -387,7 +427,10 @@ def parse_test_control_line(text: str) -> TestControlSnapshot:
 
 
 def parse_test_i2c_line(text: str) -> TestI2cSnapshot:
-    names = ("BITS", "LAST_BITS", "ERR", "OP", "HAL", "AGE", "DONE", "FAIL")
+    names = (
+        "BITS", "LAST_BITS", "ERR", "OP", "HAL", "AGE", "DONE", "FAIL",
+        "RECOVER", "RECOVER_FAIL", "PULSES", "SCL", "SDA", "BUSY",
+    )
     fields = _parse_test_fields(text, "+TESTI2C:", names)
     values = {name: _parse_test_integer(fields[name]) for name in names}
     return TestI2cSnapshot(
@@ -399,6 +442,67 @@ def parse_test_i2c_line(text: str) -> TestI2cSnapshot:
         progress_age_ms=values["AGE"],
         complete_count=values["DONE"],
         failure_count=values["FAIL"],
+        recovery_count=values["RECOVER"],
+        recovery_failure_count=values["RECOVER_FAIL"],
+        recovery_clock_pulses=values["PULSES"],
+        scl=values["SCL"],
+        sda=values["SDA"],
+        busy=values["BUSY"],
+    )
+
+
+def parse_test_uart_line(text: str) -> TestUartSnapshot:
+    names = (
+        "ERR", "ERRORS", "ORE", "FE", "NE", "PE", "RECOVER", "FAIL",
+        "PENDING",
+    )
+    fields = _parse_test_fields(text, "+TESTUART:", names)
+    values = {name: _parse_test_integer(fields[name]) for name in names}
+    if values["PENDING"] not in (0, 1):
+        raise ValueError("invalid UART recovery state")
+    return TestUartSnapshot(
+        last_error=values["ERR"],
+        error_count=values["ERRORS"],
+        overrun_count=values["ORE"],
+        framing_count=values["FE"],
+        noise_count=values["NE"],
+        parity_count=values["PE"],
+        recovery_count=values["RECOVER"],
+        recovery_failure_count=values["FAIL"],
+        recovery_pending=bool(values["PENDING"]),
+    )
+
+
+def parse_test_at_line(text: str) -> TestAtSnapshot:
+    fields = _parse_test_fields(text, "+TESTAT:", ("BITS",))
+    bits = _parse_test_integer(fields["BITS"])
+    if not 0 <= bits <= 0xFFFFFFFF:
+        raise ValueError("invalid AT diagnostic bits")
+    return TestAtSnapshot(bits=bits)
+
+
+def parse_test_stage_line(text: str) -> TestStageSnapshot:
+    fields = _parse_test_fields(text, "+TESTSTAGE:", ("BITS", "STACK"))
+    bits = _parse_test_integer(fields["BITS"])
+    stack_free = _parse_test_integer(fields["STACK"])
+    if not 0 <= bits <= 0xFFFFFFFF or not 0 <= stack_free <= 0xFFFFFFFF:
+        raise ValueError("invalid TEST handler diagnostic value")
+    return TestStageSnapshot(bits=bits, stack_free_bytes=stack_free)
+
+
+def parse_parameter_debug_line(text: str) -> ParameterDebugSnapshot:
+    names = ("BITS", "LOOPS", "STATE", "STACK", "QCOUNT", "QSPACE")
+    fields = _parse_test_fields(text, "+PARAMDBG:", names)
+    values = {name: _parse_test_integer(fields[name]) for name in names}
+    if any(not 0 <= value <= 0xFFFFFFFF for value in values.values()):
+        raise ValueError("invalid parameter diagnostic value")
+    return ParameterDebugSnapshot(
+        bits=values["BITS"],
+        loop_count=values["LOOPS"],
+        thread_state=values["STATE"],
+        stack_free_bytes=values["STACK"],
+        queue_count=values["QCOUNT"],
+        queue_space=values["QSPACE"],
     )
 
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 
 from auv_protocol import (
@@ -6,10 +8,13 @@ from auv_protocol import (
     BinaryFrame,
     ControlCommand,
     MixedStreamDecoder,
+    ParameterDebugSnapshot,
     PidConfig,
     SensorSnapshot,
+    TestAtSnapshot,
     TestControlSnapshot,
     TestI2cSnapshot,
+    TestStageSnapshot,
     build_control_frame,
     build_motor_query_command,
     build_motor_set_command,
@@ -23,14 +28,62 @@ from auv_protocol import (
     decode_control_frame,
     parse_pid_loop_line,
     parse_motor_line,
+    parse_parameter_debug_line,
     parse_sensor_line,
     parse_test_control_line,
+    parse_test_at_line,
     parse_test_i2c_line,
+    parse_test_stage_line,
+    parse_test_uart_line,
 )
-from auv_station_gui import scale_axis
+from auv_station_gui import RecordingTransport, SessionRecorder, scale_axis
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_session_recorder_records_events_and_raw_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = SessionRecorder(Path(directory))
+            self.assertIsNotNone(recorder.path)
+            recorder.record("EVENT", "connected")
+            recorder.record_bytes("RX", b"OK\r\n\xAA")
+            path = recorder.path
+            recorder.close()
+
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("EVENT connected", content)
+            self.assertIn(r"RX [5 B] OK\r\n\xaa", content)
+
+    def test_recording_transport_records_send_receive_and_errors(self):
+        class FakeTransport:
+            def __init__(self):
+                self.sent = []
+                self.closed = False
+
+            def send(self, data):
+                self.sent.append(data)
+
+            def receive(self, _size=512):
+                return b"+SENSOR:VALID=3\r\n"
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = SessionRecorder(Path(directory))
+            fake = FakeTransport()
+            transport = RecordingTransport(fake, recorder)
+            transport.send(b"AT+SENSOR?\r\n")
+            self.assertEqual(transport.receive(), b"+SENSOR:VALID=3\r\n")
+            transport.close()
+            path = recorder.path
+            recorder.close()
+
+            self.assertEqual(fake.sent, [b"AT+SENSOR?\r\n"])
+            self.assertTrue(fake.closed)
+            content = path.read_text(encoding="utf-8")
+            self.assertIn(r"TX [12 B] AT+SENSOR?\r\n", content)
+            self.assertIn(r"RX [17 B] +SENSOR:VALID=3\r\n", content)
+
     def test_crc_known_vector(self):
         self.assertEqual(crc16_ccitt(b"123456789"), 0x29B1)
 
@@ -122,11 +175,48 @@ class ProtocolTests(unittest.TestCase):
 
         i2c = parse_test_i2c_line(
             "+TESTI2C:BITS=0x00,LAST_BITS=0x07,ERR=3,OP=4,HAL=1,"
-            "AGE=12,DONE=300,FAIL=2"
+            "AGE=12,DONE=300,FAIL=2,RECOVER=3,RECOVER_FAIL=1,"
+            "PULSES=9,SCL=1,SDA=1,BUSY=0"
         )
         self.assertEqual(i2c.failure_bits, 0x07)
         self.assertEqual(i2c.failure_count, 2)
+        self.assertEqual(i2c.recovery_count, 3)
+        self.assertEqual(i2c.recovery_failure_count, 1)
+        self.assertEqual(i2c.recovery_clock_pulses, 9)
+        self.assertEqual((i2c.scl, i2c.sda, i2c.busy), (1, 1, 0))
         self.assertIsInstance(i2c, TestI2cSnapshot)
+
+        uart = parse_test_uart_line(
+            "+TESTUART:ERR=0x00000008,ERRORS=2,ORE=1,FE=1,NE=0,PE=0,"
+            "RECOVER=2,FAIL=0,PENDING=0"
+        )
+        self.assertEqual(uart.last_error, 0x08)
+        self.assertEqual(uart.error_count, 2)
+        self.assertEqual(uart.recovery_count, 2)
+        self.assertFalse(uart.recovery_pending)
+
+        at = parse_test_at_line("+TESTAT:BITS=0x000003FF")
+        self.assertEqual(at.bits, 0x000003FF)
+        self.assertIsInstance(at, TestAtSnapshot)
+
+        stage = parse_test_stage_line(
+            "+TESTSTAGE:BITS=0x0000001F,STACK=0x00000420"
+        )
+        self.assertEqual(stage.bits, 0x1F)
+        self.assertEqual(stage.stack_free_bytes, 0x420)
+        self.assertIsInstance(stage, TestStageSnapshot)
+
+        parameter = parse_parameter_debug_line(
+            "+PARAMDBG:BITS=0x00000001,LOOPS=0x0000002A,"
+            "STATE=0x00000003,STACK=0x0000029C,QCOUNT=0x00000004,"
+            "QSPACE=0x00000000"
+        )
+        self.assertEqual(parameter.bits, 1)
+        self.assertEqual(parameter.loop_count, 42)
+        self.assertEqual(parameter.thread_state, 3)
+        self.assertEqual(parameter.stack_free_bytes, 668)
+        self.assertEqual((parameter.queue_count, parameter.queue_space), (4, 0))
+        self.assertIsInstance(parameter, ParameterDebugSnapshot)
 
     def test_malformed_diagnostic_response_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -139,6 +229,16 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_test_i2c_line(
                 "+TESTI2C:BITS=0,LAST_BITS=0,ERR=0,OP=0,HAL=0,AGE=0,DONE=0"
+            )
+        with self.assertRaises(ValueError):
+            parse_test_at_line("+TESTAT:BITS=broken")
+        with self.assertRaises(ValueError):
+            parse_test_at_line("+TESTAT:BITS=0x100000000")
+        with self.assertRaises(ValueError):
+            parse_test_stage_line("+TESTSTAGE:BITS=broken,STACK=0x100")
+        with self.assertRaises(ValueError):
+            parse_parameter_debug_line(
+                "+PARAMDBG:BITS=0,LOOPS=0,STATE=0,STACK=0,QCOUNT=0"
             )
 
     def test_mixed_stream_decoder_preserves_binary_and_at_order(self):

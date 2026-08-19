@@ -17,17 +17,11 @@
 #include "service_test_config.h"
 
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 
 #define SERVICE_CONTROL_PERIOD_MS          1U
 #define SERVICE_CONTROL_DIVIDER            5U
 #define SERVICE_CONTROL_TIMEOUT_MS         200U
-#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
-#define SERVICE_CONTROL_DEBUG_LOG_INTERVAL_MS 1000U
-#define SERVICE_CONTROL_DEBUG_STUCK_MS       200U
-#define SERVICE_CONTROL_DEBUG_LOG_SIZE       400U
-#endif
 static bool service_control_feedback_read(
     void *p_context,
     pid_auv_control_feedback_t *p_feedback);
@@ -48,7 +42,6 @@ static void service_control_debug_record_execute(
     pid_auv_control_status_t status,
     const auv_control_command_t *p_command,
     bool link_active);
-static void service_control_debug_log(void);
 #endif
 
 static pid_auv_control_t *g_p_control_instance = NULL; // App 层控制实例
@@ -61,15 +54,12 @@ static volatile bool g_motor_test_active = false;
 static auv_control_command_t g_control_debug_command = {0};
 static pid_auv_control_status_t g_control_debug_execute_status =
     PID_AUV_CONTROL_OK;
-static uint32_t g_control_debug_last_log_ms = 0U;
 static uint32_t g_control_debug_imu_timestamp_ms = 0U;
 static uint32_t g_control_debug_depth_timestamp_ms = 0U;
-static uint32_t g_control_debug_motor_index = UINT32_MAX;
 static int16_t
     g_control_debug_motor_output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 static bool g_control_debug_feedback_valid = false;
 static bool g_control_debug_link_active = false;
-static char g_control_debug_log[SERVICE_CONTROL_DEBUG_LOG_SIZE] = {0};
 #endif
 
 /**
@@ -301,6 +291,9 @@ void service_control_thread(void *p_argument)
     // ---------- 主循环：1ms节拍，5ms执行一次控制 ----------
     for (;;)
     {
+#ifdef AT_TEST
+        service_control_debug_heartbeat();
+#endif
         (void)service_control_estimator_update();
 
         // ----- ① 尝试取最新控制指令（非阻塞，无新帧则跳过） -----
@@ -391,10 +384,6 @@ void service_control_thread(void *p_argument)
 #endif
         }
 
-#ifdef CONTROL_LINK_DIAGNOSTIC_TEST
-        service_control_debug_log();
-#endif
-
         // ----- ④ 分频器：0→1→2→3→4→0... -----
         cycle_count++;
         if (SERVICE_CONTROL_DIVIDER <= cycle_count) // DIVIDER = 5
@@ -474,81 +463,6 @@ static void service_control_debug_record_execute(
     }
 }
 
-static void service_control_debug_log(void)
-{
-    uint32_t now_ms = osKernelGetTickCount();
-    uint32_t progress_age_ms = now_ms -
-        g_control_link_debug_progress_ms;
-    uint32_t command_age_ms = now_ms -
-        g_control_debug_command.timestamp_ms;
-    uint32_t imu_age_ms = (0U == g_control_debug_imu_timestamp_ms)
-        ? UINT32_MAX
-        : now_ms - g_control_debug_imu_timestamp_ms;
-    uint32_t depth_age_ms = (0U == g_control_debug_depth_timestamp_ms)
-        ? UINT32_MAX
-        : now_ms - g_control_debug_depth_timestamp_ms;
-    bool fault_active =
-        (CONTROL_LINK_ERROR_NONE != g_control_link_debug_error) ||
-        ((0U != g_control_link_debug_bits) &&
-         (0U != (g_control_debug_command.flags &
-                 PID_AUV_CONTROL_FLAG_ARMED)) &&
-         (SERVICE_CONTROL_DEBUG_STUCK_MS <= progress_age_ms));
-    bool report_active = fault_active ||
-        (0U != (g_control_debug_command.flags &
-                PID_AUV_CONTROL_FLAG_ARMED));
-    int text_length = 0;
-
-    if (!report_active ||
-        ((0U != g_control_debug_last_log_ms) &&
-         ((now_ms - g_control_debug_last_log_ms) <
-          SERVICE_CONTROL_DEBUG_LOG_INTERVAL_MS)))
-    {
-        return;
-    }
-
-    text_length = snprintf(
-        g_control_debug_log,
-        sizeof(g_control_debug_log),
-        "+CTRLDBG:%s,BITS=0x%08lX,ERR=%lu,EXEC=%lu,AGE=%lu,"
-        "SEQ=%u,FLAGS=0x%02X,CMD_AGE=%lu,LINK=%u,TEST=%u,"
-        "AXIS=%d/%d/%d/%d,FB=%u,IMU_AGE=%lu,DEPTH_AGE=%lu,"
-        "MOTOR=%lu,OUT=%d/%d/%d/%d/%d/%d/%d/%d,"
-        "FRAMES=%lu,DONE=%lu\r\n",
-        fault_active ? "FAULT" : "PASS",
-        (unsigned long)g_control_link_debug_bits,
-        (unsigned long)g_control_link_debug_error,
-        (unsigned long)g_control_debug_execute_status,
-        (unsigned long)progress_age_ms,
-        (unsigned int)g_control_debug_command.sequence,
-        (unsigned int)g_control_debug_command.flags,
-        (unsigned long)command_age_ms,
-        g_control_debug_link_active ? 1U : 0U,
-        g_motor_test_active ? 1U : 0U,
-        (int)g_control_debug_command.lx,
-        (int)g_control_debug_command.ly,
-        (int)g_control_debug_command.rx,
-        (int)g_control_debug_command.ry,
-        g_control_debug_feedback_valid ? 1U : 0U,
-        (unsigned long)imu_age_ms,
-        (unsigned long)depth_age_ms,
-        (unsigned long)g_control_debug_motor_index,
-        (int)g_control_debug_motor_output[0],
-        (int)g_control_debug_motor_output[1],
-        (int)g_control_debug_motor_output[2],
-        (int)g_control_debug_motor_output[3],
-        (int)g_control_debug_motor_output[4],
-        (int)g_control_debug_motor_output[5],
-        (int)g_control_debug_motor_output[6],
-        (int)g_control_debug_motor_output[7],
-        (unsigned long)g_control_link_debug_frame_count,
-        (unsigned long)g_control_link_debug_complete_count);
-    g_control_debug_last_log_ms = now_ms;
-    if ((0 < text_length) &&
-        ((int)sizeof(g_control_debug_log) > text_length))
-    {
-        (void)service_uart_send_text(g_control_debug_log);
-    }
-}
 #endif
 
 static bool service_control_estimator_update(void)
@@ -673,7 +587,6 @@ static bool service_control_motor_write(
     if (PID_AUV_CONTROL_MOTOR_COUNT <= motor_index)
     {
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
-        g_control_debug_motor_index = motor_index;
         service_control_link_debug_fail(
             CONTROL_LINK_ERROR_MOTOR_ADAPTER);
 #endif
@@ -681,7 +594,6 @@ static bool service_control_motor_write(
     }
 
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
-    g_control_debug_motor_index = motor_index;
     g_control_debug_motor_output[motor_index] = output;
     service_control_link_debug_mark(
         CONTROL_LINK_BIT_PID_MIXER_COMPLETE);

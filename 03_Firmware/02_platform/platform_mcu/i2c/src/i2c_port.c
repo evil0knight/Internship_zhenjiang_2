@@ -25,6 +25,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 
 //******************************** Includes *********************************//
@@ -79,6 +80,12 @@ volatile uint32_t g_i2c_debug_hal_status = UINT32_MAX;
 volatile uint32_t g_i2c_debug_progress_ms = 0U;
 volatile uint32_t g_i2c_debug_complete_count = 0U;
 volatile uint32_t g_i2c_debug_failure_count = 0U;
+volatile uint32_t g_i2c_debug_recovery_count = 0U;
+volatile uint32_t g_i2c_debug_recovery_failure_count = 0U;
+volatile uint32_t g_i2c_debug_recovery_clock_pulses = 0U;
+volatile uint32_t g_i2c_debug_recovery_scl = 1U;
+volatile uint32_t g_i2c_debug_recovery_sda = 1U;
+volatile uint32_t g_i2c_debug_recovery_busy = 0U;
 #endif
 
 //******************************** Variables ********************************//
@@ -123,6 +130,9 @@ static void core_i2c_debug_complete(void)
     taskENTER_CRITICAL();
     g_i2c_debug_complete_count++;
     g_i2c_debug_bits = 0U;
+    g_i2c_debug_error = CORE_I2C_DEBUG_ERROR_NONE;
+    g_i2c_debug_failure_operation = CORE_I2C_DEBUG_OPERATION_NONE;
+    g_i2c_debug_hal_status = UINT32_MAX;
     g_i2c_debug_progress_ms = osKernelGetTickCount();
     taskEXIT_CRITICAL();
 }
@@ -264,6 +274,118 @@ static void core_i2c_drain_dma_semaphore(core_i2c_port_t * const p_port)
 }
 
 /**
+ * @brief Reinitializes one I2C peripheral after its HAL state gets stuck.
+ * @param[in,out] p_port Pointer to the selected I2C port state.
+ * @return CORE_I2C_OK on success, otherwise a resource error.
+ */
+static core_i2c_status_t core_i2c_reinitialize(
+    core_i2c_port_t * const p_port)
+{
+    GPIO_InitTypeDef gpio = {0};
+    uint32_t pulse_count = 0U;
+    uint32_t scl = 0U;
+    uint32_t sda = 0U;
+    uint32_t busy = 0U;
+
+    if ((NULL == p_port) || (NULL == p_port->p_i2c_handle))
+    {
+        return CORE_I2C_ERROR_PARAMETERS;
+    }
+
+    if (NULL != p_port->p_i2c_handle->hdmarx)
+    {
+        (void)HAL_DMA_Abort(p_port->p_i2c_handle->hdmarx);
+    }
+
+    (void)HAL_I2C_DeInit(p_port->p_i2c_handle);
+
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    gpio.Pin = GPIO_PIN_6 | GPIO_PIN_7;
+    gpio.Mode = GPIO_MODE_OUTPUT_OD;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(GPIOB, &gpio);
+    HAL_GPIO_WritePin(
+        GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_PIN_SET);
+    HAL_Delay(1U);
+
+    while ((GPIO_PIN_RESET == HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7)) &&
+           (9U > pulse_count))
+    {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+        HAL_Delay(1U);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        HAL_Delay(1U);
+        pulse_count++;
+    }
+
+    /* Generate STOP before restoring PB6/PB7 to the I2C alternate function. */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
+    HAL_Delay(1U);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    HAL_Delay(1U);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);
+    HAL_Delay(1U);
+
+    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_6 | GPIO_PIN_7);
+    if (HAL_OK != HAL_I2C_Init(p_port->p_i2c_handle))
+    {
+        p_port->dma_state = CORE_I2C_DMA_IDLE;
+#ifdef I2C_DIAGNOSTIC_TEST
+        g_i2c_debug_recovery_count++;
+        g_i2c_debug_recovery_failure_count++;
+        g_i2c_debug_recovery_clock_pulses = pulse_count;
+#endif
+        return CORE_I2C_ERROR_RESOURCE;
+    }
+
+    HAL_Delay(1U);
+    scl = (GPIO_PIN_SET == HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6)) ? 1U : 0U;
+    sda = (GPIO_PIN_SET == HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7)) ? 1U : 0U;
+    busy = (0U != (p_port->p_i2c_handle->Instance->SR2 & I2C_SR2_BUSY))
+        ? 1U
+        : 0U;
+#ifdef I2C_DIAGNOSTIC_TEST
+    g_i2c_debug_recovery_count++;
+    g_i2c_debug_recovery_clock_pulses = pulse_count;
+    g_i2c_debug_recovery_scl = scl;
+    g_i2c_debug_recovery_sda = sda;
+    g_i2c_debug_recovery_busy = busy;
+#endif
+    core_i2c_drain_dma_semaphore(p_port);
+    p_port->dma_state = CORE_I2C_DMA_IDLE;
+    if ((0U == scl) || (0U == sda) || (0U != busy))
+    {
+#ifdef I2C_DIAGNOSTIC_TEST
+        g_i2c_debug_recovery_failure_count++;
+#endif
+        return CORE_I2C_ERROR_RESOURCE;
+    }
+    return CORE_I2C_OK;
+}
+
+/**
+ * @brief Checks whether a failed HAL call left the shared bus unusable.
+ * @param[in] p_port Pointer to the selected I2C port state.
+ * @param[in] hal_status Status returned by the transfer call.
+ * @return true when the peripheral must be reinitialized.
+ */
+static bool core_i2c_recovery_required(
+    const core_i2c_port_t * const p_port,
+    const HAL_StatusTypeDef hal_status)
+{
+    if ((HAL_OK == hal_status) ||
+        (NULL == p_port) ||
+        (NULL == p_port->p_i2c_handle))
+    {
+        return false;
+    }
+
+    return (HAL_BUSY == hal_status) ||
+        (HAL_I2C_STATE_READY != HAL_I2C_GetState(p_port->p_i2c_handle));
+}
+
+/**
  * @brief Aborts and recovers one timed-out I2C DMA receive operation.
  *
  * Steps:
@@ -305,20 +427,10 @@ static core_i2c_status_t core_i2c_recover_dma_timeout(
         }
     }
 
-    if (NULL != p_port->p_i2c_handle->hdmarx)
+    if (CORE_I2C_OK != core_i2c_reinitialize(p_port))
     {
-        (void)HAL_DMA_Abort(p_port->p_i2c_handle->hdmarx);
-    }
-
-    (void)HAL_I2C_DeInit(p_port->p_i2c_handle);
-    if (HAL_OK != HAL_I2C_Init(p_port->p_i2c_handle))
-    {
-        p_port->dma_state = CORE_I2C_DMA_IDLE;
         return CORE_I2C_ERROR_RESOURCE;
     }
-
-    core_i2c_drain_dma_semaphore(p_port);
-    p_port->dma_state = CORE_I2C_DMA_IDLE;
     return CORE_I2C_ERROR_TIMEOUT;
 }
 
@@ -449,6 +561,10 @@ core_i2c_status_t core_i2c_write(
             (uint32_t)hal_status);
     }
 #endif
+    if (core_i2c_recovery_required(&g_i2c_port[bus], hal_status))
+    {
+        (void)core_i2c_reinitialize(&g_i2c_port[bus]);
+    }
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
@@ -538,6 +654,10 @@ core_i2c_status_t core_i2c_read(
             (uint32_t)hal_status);
     }
 #endif
+    if (core_i2c_recovery_required(&g_i2c_port[bus], hal_status))
+    {
+        (void)core_i2c_reinitialize(&g_i2c_port[bus]);
+    }
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
@@ -638,6 +758,10 @@ core_i2c_status_t core_i2c_mem_write(
             (uint32_t)hal_status);
     }
 #endif
+    if (core_i2c_recovery_required(&g_i2c_port[bus], hal_status))
+    {
+        (void)core_i2c_reinitialize(&g_i2c_port[bus]);
+    }
 
     status = core_i2c_give_mutex(bus);
     if (CORE_I2C_OK != status)
@@ -745,6 +869,10 @@ core_i2c_status_t core_i2c_mem_read_dma(
     if (HAL_OK != hal_status)
     {
         p_port->dma_state = CORE_I2C_DMA_IDLE;
+        if (core_i2c_recovery_required(p_port, hal_status))
+        {
+            (void)core_i2c_reinitialize(p_port);
+        }
         status = core_i2c_give_mutex(bus);
 #ifdef I2C_DIAGNOSTIC_TEST
         if (CORE_I2C_OK == status)

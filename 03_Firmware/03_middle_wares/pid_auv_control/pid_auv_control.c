@@ -21,6 +21,10 @@
 //******************************** Prototypes *******************************//
 
 static float pid_auv_control_abs(float value);
+static float pid_auv_control_calculate_thrust_efficiency(
+    const pid_auv_control_config_t *p_config,
+    float estimated_depth_m,
+    float *p_propeller_depth_m);
 static float pid_auv_control_wrap_angle(float angle_deg);
 static float pid_auv_control_slew(
     float target,
@@ -79,6 +83,40 @@ static pid_auv_control_status_t pid_auv_control_write_motors(
 static float pid_auv_control_abs(const float value)
 {
     return (0.0F > value) ? -value : value;
+}
+
+/**
+ * @brief 根据螺旋桨中心入水深度计算浅水推力效率
+ * @param[in] p_config 控制系统配置
+ * @param[in] estimated_depth_m 当前估算深度，m
+ * @param[out] p_propeller_depth_m 螺旋桨中心入水深度，m
+ * @return 推力效率，范围 [minimum_thrust_efficiency, 1]
+ */
+static float pid_auv_control_calculate_thrust_efficiency(
+    const pid_auv_control_config_t * const p_config,
+    const float estimated_depth_m,
+    float * const p_propeller_depth_m)
+{
+    const float critical_depth_m = p_config->propeller_diameter_m *
+        p_config->surface_effect_critical_depth_ratio;
+    float propeller_depth_m = estimated_depth_m +
+        p_config->propeller_depth_offset_m;
+    float ratio = 0.0F;
+
+    if (0.0F > propeller_depth_m)
+    {
+        propeller_depth_m = 0.0F;
+    }
+    *p_propeller_depth_m = propeller_depth_m;
+
+    if (propeller_depth_m >= critical_depth_m)
+    {
+        return 1.0F;
+    }
+
+    ratio = propeller_depth_m / critical_depth_m;
+    return p_config->minimum_thrust_efficiency +
+        (1.0F - p_config->minimum_thrust_efficiency) * ratio * ratio;
 }
 
 /**
@@ -379,6 +417,18 @@ static bool pid_auv_control_config_is_valid(
                 p_config->vertical_velocity_limit_mps) &&
             (0.0F < p_config->vertical_velocity_limit_mps) &&
             pid_auv_control_float_is_valid(
+                p_config->propeller_diameter_m) &&
+            (0.0F < p_config->propeller_diameter_m) &&
+            pid_auv_control_float_is_valid(
+                p_config->surface_effect_critical_depth_ratio) &&
+            (0.0F < p_config->surface_effect_critical_depth_ratio) &&
+            pid_auv_control_float_is_valid(
+                p_config->minimum_thrust_efficiency) &&
+            (0.0F < p_config->minimum_thrust_efficiency) &&
+            (1.0F >= p_config->minimum_thrust_efficiency) &&
+            pid_auv_control_float_is_valid(
+                p_config->propeller_depth_offset_m) &&
+            pid_auv_control_float_is_valid(
                 p_config->yaw_rate_limit_dps) &&//偏航速度限幅检查
             (0.0F < p_config->yaw_rate_limit_dps) &&
             pid_auv_control_float_is_valid(
@@ -597,6 +647,14 @@ void pid_auv_control_get_default_config(
         PID_AUV_CONTROL_MANUAL_HEAVE_OUTPUT_LIMIT;
     p_config->vertical_velocity_limit_mps =
         PID_AUV_CONTROL_VERTICAL_VELOCITY_LIMIT;
+    p_config->propeller_diameter_m =
+        PID_AUV_CONTROL_PROPELLER_DIAMETER_M;
+    p_config->surface_effect_critical_depth_ratio =
+        PID_AUV_CONTROL_SURFACE_EFFECT_CRITICAL_DEPTH_RATIO;
+    p_config->minimum_thrust_efficiency =
+        PID_AUV_CONTROL_MINIMUM_THRUST_EFFICIENCY;
+    p_config->propeller_depth_offset_m =
+        PID_AUV_CONTROL_PROPELLER_DEPTH_OFFSET_M;
     p_config->yaw_rate_limit_dps = PID_AUV_CONTROL_YAW_RATE_LIMIT;
     p_config->roll_acceleration_limit_dps2 =
         PID_AUV_CONTROL_ROLL_ACCELERATION_LIMIT;
@@ -722,6 +780,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
     float rx = 0.0F;
     float ry = 0.0F;
     float gear_scale = 0.0F;
+    bool depth_control_active = false;
     bool yaw_angle_control = false;
     attitude_math_rate_t euler_rate_target = {0};
     attitude_math_rate_t body_rate_target = {0};
@@ -788,6 +847,14 @@ pid_auv_control_status_t pid_auv_control_calculate(
             p_instance->estimator.acceleration_mps2;
     }
 
+    p_instance->calculation.thrust_efficiency =
+        pid_auv_control_calculate_thrust_efficiency(
+            &p_instance->config,
+            estimated_depth_m,
+            &p_instance->calculation.propeller_depth_m);
+    p_instance->calculation.thrust_compensation_gain =
+        1.0F / p_instance->calculation.thrust_efficiency;
+
     // thruster_mixer_apply_deadband: 死区内归零，死区外线性映射到[0,1]
     lx = thruster_mixer_apply_deadband(
         (float)p_command->lx * PID_AUV_CONTROL_STICK_SCALE,
@@ -804,8 +871,10 @@ pid_auv_control_status_t pid_auv_control_calculate(
     gear_scale = p_instance->config.gear_scale[p_command->gear];
 
     p_instance->target.roll_deg =
+        PID_AUV_CONTROL_LEVEL_ROLL_DEG +
         (float)p_command->roll_setpoint * PID_AUV_CONTROL_ANGLE_SCALE;
     p_instance->target.pitch_deg =
+        PID_AUV_CONTROL_LEVEL_PITCH_DEG +
         (float)p_command->pitch_setpoint * PID_AUV_CONTROL_ANGLE_SCALE;
 
     if (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_DEPTH_TARGET))
@@ -860,8 +929,9 @@ pid_auv_control_status_t pid_auv_control_calculate(
                 dt_s);
     }
 
-    if (0.0F == ly ||
-        (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_DEPTH_TARGET)))
+    depth_control_active = (0.0F == ly) ||
+        (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_DEPTH_TARGET));
+    if (depth_control_active)
     {
         // 定深模式运行速度环和加速度环；手动升沉时保持旁路
         p_instance->calculation.target_depth_acceleration_mps2 =
@@ -877,6 +947,8 @@ pid_auv_control_status_t pid_auv_control_calculate(
             vertical_acceleration_mps2,
             p_instance->calculation.target_depth_acceleration_mps2,
             dt_s);
+        p_instance->calculation.mixer.heave *=
+            p_instance->calculation.thrust_compensation_gain;
     }
 
     // pid_controller_calculate: 横滚角度环 → 输出期望横滚角速度
@@ -1071,10 +1143,19 @@ pid_auv_control_status_t pid_auv_control_calculate(
         return PID_AUV_CONTROL_ERROR_PARAMETER;
     }
 
-    // 将最终执行器缩放反馈给最内层 PID，防止饱和时继续同向积分
-    pid_controller_apply_saturation_feedback(
-        &p_instance->pid.depth_acceleration,
-        p_instance->calculation.mixer_feedback.vertical_scale);
+    // 垂直组饱和反馈传播到三级深度环，防止级联控制器继续同向积分
+    if (depth_control_active)
+    {
+        pid_controller_apply_saturation_feedback(
+            &p_instance->pid.depth_position,
+            p_instance->calculation.mixer_feedback.vertical_scale);
+        pid_controller_apply_saturation_feedback(
+            &p_instance->pid.depth_velocity,
+            p_instance->calculation.mixer_feedback.vertical_scale);
+        pid_controller_apply_saturation_feedback(
+            &p_instance->pid.depth_acceleration,
+            p_instance->calculation.mixer_feedback.vertical_scale);
+    }
     pid_controller_apply_saturation_feedback(
         &p_instance->pid.roll_rate,
         p_instance->calculation.mixer_feedback.vertical_scale *

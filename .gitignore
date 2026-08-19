@@ -31,6 +31,7 @@ Objects/
 # Python
 __pycache__/
 *.pyc
+04_Software/AUV_Station/logs/
 
 # Test build output
 .test_build/

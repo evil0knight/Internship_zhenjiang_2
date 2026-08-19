@@ -19,6 +19,7 @@
 
 #include "bsp_uart_driver.h"
 
+#include "service_uart_parse.h"
 #include "usart.h"
 
 #include "FreeRTOS.h"
@@ -29,10 +30,24 @@
 
 //******************************** Includes *********************************//
 
+//******************************** Defines **********************************//
+
+#define BSP_UART_TX_MUTEX_TIMEOUT_MS       50U
+#define BSP_UART_TX_FRAME_BITS             10ULL
+#define BSP_UART_TX_TIME_SCALE_MS          1000ULL
+#define BSP_UART_TX_MARGIN_MS              20ULL
+
+//******************************** Defines **********************************//
+
 //******************************** Functions ********************************//
 
 static uint32_t bsp_uart_advance_head(uint32_t current_position);
 static void bsp_uart_notify_from_isr(void);
+static uint32_t bsp_uart_tx_timeout_get(uint16_t data_size);
+static bool bsp_uart_wait_tx_flag(
+    uint32_t flag,
+    uint32_t start_ms,
+    uint32_t timeout_ms);
 
 //******************************** Functions ********************************//
 
@@ -41,6 +56,15 @@ static void bsp_uart_notify_from_isr(void);
 static circular_buffer_t g_uart_circular_buffer = {0};
 static osMessageQueueId_t g_parse_mailbox = NULL;
 static osMutexId_t g_uart_tx_mutex = NULL;
+static volatile uint32_t g_uart_rx_last_error = HAL_UART_ERROR_NONE;
+static volatile uint32_t g_uart_rx_error_count = 0U;
+static volatile uint32_t g_uart_rx_overrun_count = 0U;
+static volatile uint32_t g_uart_rx_framing_count = 0U;
+static volatile uint32_t g_uart_rx_noise_count = 0U;
+static volatile uint32_t g_uart_rx_parity_count = 0U;
+static volatile uint32_t g_uart_rx_recovery_count = 0U;
+static volatile uint32_t g_uart_rx_recovery_failure_count = 0U;
+static volatile bool g_uart_rx_recovery_pending = false;
 
 //******************************** Variables ********************************//
 
@@ -72,6 +96,15 @@ bool bsp_uart_driver_init(const osMessageQueueId_t parse_mailbox)
 
     mid_circular_buffer_init(&g_uart_circular_buffer);
     g_parse_mailbox = parse_mailbox;
+    g_uart_rx_last_error = HAL_UART_ERROR_NONE;
+    g_uart_rx_error_count = 0U;
+    g_uart_rx_overrun_count = 0U;
+    g_uart_rx_framing_count = 0U;
+    g_uart_rx_noise_count = 0U;
+    g_uart_rx_parity_count = 0U;
+    g_uart_rx_recovery_count = 0U;
+    g_uart_rx_recovery_failure_count = 0U;
+    g_uart_rx_recovery_pending = false;
 
     if (HAL_OK != HAL_UARTEx_ReceiveToIdle_DMA(
         &huart4,
@@ -99,6 +132,7 @@ void bsp_uart_driver_deinit(void)
 {
     (void)HAL_UART_DMAStop(&huart4);
     g_parse_mailbox = NULL;
+    g_uart_rx_recovery_pending = false;
     mid_circular_buffer_init(&g_uart_circular_buffer);
     if (NULL != g_uart_tx_mutex)
     {
@@ -132,7 +166,10 @@ bool bsp_uart_driver_transmit(
     const uint8_t * const p_data,
     const uint16_t data_size)
 {
-    HAL_StatusTypeDef status = HAL_ERROR;
+    uint16_t index = 0U;
+    uint32_t start_ms = 0U;
+    uint32_t timeout_ms = 0U;
+    bool status = false;
 
     if ((NULL == p_data) || (0U == data_size))
     {
@@ -140,23 +177,141 @@ bool bsp_uart_driver_transmit(
     }
 
     if ((NULL != g_uart_tx_mutex) &&
-        (osOK != osMutexAcquire(g_uart_tx_mutex, osWaitForever)))
+        (osOK != osMutexAcquire(
+            g_uart_tx_mutex,
+            BSP_UART_TX_MUTEX_TIMEOUT_MS)))
     {
         return false;
     }
 
-    status = HAL_UART_Transmit(
-        &huart4,
-        (uint8_t *)p_data,
-        data_size,
-        HAL_MAX_DELAY);
+#ifdef AT_TEST
+    if (service_at_link_debug_tx_is_active())
+    {
+        service_at_link_debug_mark(AT_LINK_BIT_UART_MUTEX_ACQUIRED);
+    }
+#endif
 
+    if (HAL_UART_STATE_READY != huart4.gState)
+    {
+        goto release_mutex;
+    }
+
+    huart4.gState = HAL_UART_STATE_BUSY_TX;
+    start_ms = HAL_GetTick();
+    timeout_ms = bsp_uart_tx_timeout_get(data_size);
+    for (index = 0U; index < data_size; index++)
+    {
+        if (!bsp_uart_wait_tx_flag(
+            UART_FLAG_TXE,
+            start_ms,
+            timeout_ms))
+        {
+            goto restore_tx_state;
+        }
+        huart4.Instance->DR = p_data[index];
+    }
+
+    status = bsp_uart_wait_tx_flag(
+        UART_FLAG_TC,
+        start_ms,
+        timeout_ms);
+#ifdef AT_TEST
+    if (status && service_at_link_debug_tx_is_active())
+    {
+        service_at_link_debug_mark(AT_LINK_BIT_UART_TX_COMPLETE);
+    }
+#endif
+
+restore_tx_state:
+    huart4.gState = HAL_UART_STATE_READY;
+
+release_mutex:
     if (NULL != g_uart_tx_mutex)
     {
         (void)osMutexRelease(g_uart_tx_mutex);
     }
 
-    return (HAL_OK == status);
+    return status;
+}
+
+bool bsp_uart_driver_receive_maintain(void)
+{
+    if (!g_uart_rx_recovery_pending)
+    {
+        return false;
+    }
+
+    g_uart_rx_recovery_pending = false;
+    mid_circular_buffer_init(&g_uart_circular_buffer);
+    if (HAL_OK != HAL_UARTEx_ReceiveToIdle_DMA(
+            &huart4,
+            g_uart_circular_buffer.data,
+            MID_CIRCULAR_BUFFER_SIZE))
+    {
+        g_uart_rx_recovery_failure_count++;
+        g_uart_rx_recovery_pending = true;
+        return false;
+    }
+
+    g_uart_rx_recovery_count++;
+    return true;
+}
+
+bool bsp_uart_driver_rx_diagnostic_get(
+    bsp_uart_rx_diagnostic_t * const p_diagnostic)
+{
+    if (NULL == p_diagnostic)
+    {
+        return false;
+    }
+
+    taskENTER_CRITICAL();
+    p_diagnostic->last_error = g_uart_rx_last_error;
+    p_diagnostic->error_count = g_uart_rx_error_count;
+    p_diagnostic->overrun_count = g_uart_rx_overrun_count;
+    p_diagnostic->framing_count = g_uart_rx_framing_count;
+    p_diagnostic->noise_count = g_uart_rx_noise_count;
+    p_diagnostic->parity_count = g_uart_rx_parity_count;
+    p_diagnostic->recovery_count = g_uart_rx_recovery_count;
+    p_diagnostic->recovery_failure_count =
+        g_uart_rx_recovery_failure_count;
+    p_diagnostic->recovery_pending = g_uart_rx_recovery_pending;
+    taskEXIT_CRITICAL();
+
+    return true;
+}
+
+static uint32_t bsp_uart_tx_timeout_get(const uint16_t data_size)
+{
+    uint64_t transmit_bits = (uint64_t)data_size * BSP_UART_TX_FRAME_BITS;
+    uint64_t transmit_ms = 0ULL;
+
+    if (0U == huart4.Init.BaudRate)
+    {
+        return (uint32_t)BSP_UART_TX_MARGIN_MS;
+    }
+
+    transmit_ms =
+        ((transmit_bits * BSP_UART_TX_TIME_SCALE_MS) +
+         huart4.Init.BaudRate - 1U) /
+        huart4.Init.BaudRate;
+    return (uint32_t)(transmit_ms + BSP_UART_TX_MARGIN_MS);
+}
+
+static bool bsp_uart_wait_tx_flag(
+    const uint32_t flag,
+    const uint32_t start_ms,
+    const uint32_t timeout_ms)
+{
+    while (RESET == __HAL_UART_GET_FLAG(&huart4, flag))
+    {
+        if ((HAL_GetTick() - start_ms) >= timeout_ms)
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -324,6 +479,40 @@ void HAL_UARTEx_RxEventCallback(
     {
         uart_idle_irq_callback(size);
     }
+}
+
+void HAL_UART_ErrorCallback(
+    UART_HandleTypeDef * const p_uart_handle)
+{
+    uint32_t error = HAL_UART_ERROR_NONE;
+
+    if ((NULL == p_uart_handle) ||
+        (UART4 != p_uart_handle->Instance))
+    {
+        return;
+    }
+
+    error = p_uart_handle->ErrorCode;
+    g_uart_rx_last_error = error;
+    g_uart_rx_error_count++;
+    if (0U != (error & HAL_UART_ERROR_ORE))
+    {
+        g_uart_rx_overrun_count++;
+    }
+    if (0U != (error & HAL_UART_ERROR_FE))
+    {
+        g_uart_rx_framing_count++;
+    }
+    if (0U != (error & HAL_UART_ERROR_NE))
+    {
+        g_uart_rx_noise_count++;
+    }
+    if (0U != (error & HAL_UART_ERROR_PE))
+    {
+        g_uart_rx_parity_count++;
+    }
+    g_uart_rx_recovery_pending = true;
+    bsp_uart_notify_from_isr();
 }
 
 //******************************** Functions ********************************//

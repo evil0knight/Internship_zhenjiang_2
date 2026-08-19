@@ -48,6 +48,13 @@
 #define SERVICE_UART_RESPONSE_LINE_LONG    "ERROR:LINE_TOO_LONG\r\n"
 #define SERVICE_UART_RESPONSE_SYNTAX       "ERROR:SYNTAX\r\n"
 #define SERVICE_UART_RESPONSE_TIMEOUT      "ERROR:TIMEOUT\r\n"
+#ifdef AT_TEST
+#define SERVICE_UART_TEST_STAGE_RESPONSE   \
+    "+TESTSTAGE:BITS=0x00000000,STACK=0x00000000\r\n"
+#define SERVICE_UART_TEST_STAGE_BITS_INDEX 18U
+#define SERVICE_UART_TEST_STAGE_STACK_INDEX 35U
+#define SERVICE_UART_HEX_DIGIT_COUNT       8U
+#endif
 
 //******************************** Defines **********************************//
 
@@ -90,6 +97,21 @@ static bool service_uart_decode_control(
     auv_control_command_t *p_command);
 static void service_uart_publish_control(
     const service_uart_frame_t *p_frame);
+#ifdef AT_TEST
+static void service_uart_write_hex32(char *p_output, uint32_t value);
+static void service_uart_send_test_stage(void);
+static bool service_uart_debug_append_text(
+    char *p_output,
+    uint32_t output_size,
+    uint32_t *p_index,
+    const char *p_text);
+static bool service_uart_debug_append_hex32(
+    char *p_output,
+    uint32_t output_size,
+    uint32_t *p_index,
+    uint32_t value);
+static void service_uart_send_parameter_debug(void);
+#endif
 
 //******************************** Functions ********************************//
 
@@ -111,6 +133,18 @@ static uint16_t g_received_crc = 0U;
 static char g_at_line[SERVICE_UART_AT_LINE_MAX_SIZE] = {0};
 static uint16_t g_at_line_index = 0U;
 static uint32_t g_at_last_byte_ms = 0U;
+#ifdef AT_TEST
+volatile uint32_t g_at_link_debug_bits = 0U;
+volatile uint32_t g_uart_parse_debug_loop_count = 0U;
+volatile uint32_t g_control_debug_loop_count = 0U;
+static volatile bool g_at_link_debug_tx_active = false;
+static volatile uint32_t g_test_handler_debug_bits = 0U;
+static volatile uint32_t g_test_handler_stack_free = UINT32_MAX;
+volatile uint32_t g_parameter_thread_debug_bits = 0U;
+volatile uint32_t g_parameter_thread_debug_loop_count = 0U;
+static osThreadId_t g_parameter_thread_debug_id = NULL;
+static char g_parameter_debug_response[160] = {0};
+#endif
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
 volatile uint32_t g_control_link_debug_bits = 0U;
 volatile uint32_t g_control_link_debug_error =
@@ -123,6 +157,304 @@ volatile uint32_t g_control_link_debug_progress_ms = 0U;
 //******************************** Variables ********************************//
 
 //******************************** Functions ********************************//
+
+#ifdef AT_TEST
+void service_at_link_debug_begin(void)
+{
+    taskENTER_CRITICAL();
+    g_at_link_debug_bits = 0U;
+    g_at_link_debug_tx_active = false;
+    taskEXIT_CRITICAL();
+}
+
+void service_uart_parse_debug_heartbeat(void)
+{
+    g_uart_parse_debug_loop_count++;
+}
+
+void service_control_debug_heartbeat(void)
+{
+    g_control_debug_loop_count++;
+}
+
+void service_at_link_debug_mark(const uint32_t bits)
+{
+    taskENTER_CRITICAL();
+    g_at_link_debug_bits |= bits;
+    taskEXIT_CRITICAL();
+}
+
+uint32_t service_at_link_debug_get(void)
+{
+    uint32_t bits = 0U;
+
+    taskENTER_CRITICAL();
+    bits = g_at_link_debug_bits;
+    taskEXIT_CRITICAL();
+    return bits;
+}
+
+void service_at_link_debug_tx_set_active(const bool active)
+{
+    taskENTER_CRITICAL();
+    g_at_link_debug_tx_active = active;
+    taskEXIT_CRITICAL();
+}
+
+bool service_at_link_debug_tx_is_active(void)
+{
+    return g_at_link_debug_tx_active;
+}
+
+void service_test_handler_debug_begin(const uint32_t stack_free_bytes)
+{
+    taskENTER_CRITICAL();
+    g_test_handler_debug_bits = TEST_HANDLER_BIT_ENTERED;
+    g_test_handler_stack_free = stack_free_bytes;
+    taskEXIT_CRITICAL();
+}
+
+void service_test_handler_debug_mark(
+    const uint32_t bits,
+    const uint32_t stack_free_bytes)
+{
+    taskENTER_CRITICAL();
+    g_test_handler_debug_bits |= bits;
+    if (stack_free_bytes < g_test_handler_stack_free)
+    {
+        g_test_handler_stack_free = stack_free_bytes;
+    }
+    taskEXIT_CRITICAL();
+}
+
+uint32_t service_test_handler_debug_bits_get(void)
+{
+    return g_test_handler_debug_bits;
+}
+
+uint32_t service_test_handler_debug_stack_get(void)
+{
+    return g_test_handler_stack_free;
+}
+
+void service_parameter_thread_debug_register(
+    const osThreadId_t thread_id)
+{
+    taskENTER_CRITICAL();
+    g_parameter_thread_debug_id = thread_id;
+    g_parameter_thread_debug_bits = 0U;
+    g_parameter_thread_debug_loop_count = 0U;
+    taskEXIT_CRITICAL();
+}
+
+void service_parameter_thread_debug_iteration_begin(void)
+{
+    taskENTER_CRITICAL();
+    g_parameter_thread_debug_bits =
+        PARAMETER_THREAD_BIT_QUEUE_WAIT;
+    taskEXIT_CRITICAL();
+}
+
+void service_parameter_thread_debug_mark(const uint32_t bits)
+{
+    taskENTER_CRITICAL();
+    g_parameter_thread_debug_bits |= bits;
+    taskEXIT_CRITICAL();
+}
+
+void service_parameter_thread_debug_iteration_complete(void)
+{
+    taskENTER_CRITICAL();
+    g_parameter_thread_debug_loop_count++;
+    g_parameter_thread_debug_bits = 0U;
+    taskEXIT_CRITICAL();
+}
+
+static void service_uart_write_hex32(
+    char * const p_output,
+    const uint32_t value)
+{
+    static const char hex_digits[] = "0123456789ABCDEF";
+    uint32_t index = 0U;
+
+    for (index = 0U; index < SERVICE_UART_HEX_DIGIT_COUNT; index++)
+    {
+        uint32_t shift = 28U - (index * 4U);
+        p_output[index] = hex_digits[(value >> shift) & 0x0FU];
+    }
+}
+
+static void service_uart_send_test_stage(void)
+{
+    char response[] = SERVICE_UART_TEST_STAGE_RESPONSE;
+
+    service_uart_write_hex32(
+        &response[SERVICE_UART_TEST_STAGE_BITS_INDEX],
+        service_test_handler_debug_bits_get());
+    service_uart_write_hex32(
+        &response[SERVICE_UART_TEST_STAGE_STACK_INDEX],
+        service_test_handler_debug_stack_get());
+    (void)service_uart_send_text(response);
+}
+
+static bool service_uart_debug_append_text(
+    char * const p_output,
+    const uint32_t output_size,
+    uint32_t * const p_index,
+    const char * const p_text)
+{
+    size_t text_length = 0U;
+
+    if ((NULL == p_output) || (NULL == p_index) || (NULL == p_text))
+    {
+        return false;
+    }
+    text_length = strlen(p_text);
+    if ((output_size <= *p_index) ||
+        (text_length >= (output_size - *p_index)))
+    {
+        return false;
+    }
+    (void)memcpy(&p_output[*p_index], p_text, text_length);
+    *p_index += (uint32_t)text_length;
+    p_output[*p_index] = '\0';
+    return true;
+}
+
+static bool service_uart_debug_append_hex32(
+    char * const p_output,
+    const uint32_t output_size,
+    uint32_t * const p_index,
+    const uint32_t value)
+{
+    if ((NULL == p_output) || (NULL == p_index) ||
+        (output_size <= *p_index) ||
+        (SERVICE_UART_HEX_DIGIT_COUNT >= (output_size - *p_index)))
+    {
+        return false;
+    }
+    service_uart_write_hex32(&p_output[*p_index], value);
+    *p_index += SERVICE_UART_HEX_DIGIT_COUNT;
+    p_output[*p_index] = '\0';
+    return true;
+}
+
+static void service_uart_send_parameter_debug(void)
+{
+    uint32_t index = 0U;
+    uint32_t bits = 0U;
+    uint32_t loop_count = 0U;
+    uint32_t state = (uint32_t)osThreadError;
+    uint32_t stack_free = 0U;
+    uint32_t queue_count = osMessageQueueGetCount(g_parameter_queue);
+    uint32_t queue_space = osMessageQueueGetSpace(g_parameter_queue);
+    uint32_t parse_loops = g_uart_parse_debug_loop_count;
+    uint32_t control_loops = g_control_debug_loop_count;
+    osThreadId_t thread_id = NULL;
+
+    taskENTER_CRITICAL();
+    bits = g_parameter_thread_debug_bits;
+    loop_count = g_parameter_thread_debug_loop_count;
+    thread_id = g_parameter_thread_debug_id;
+    taskEXIT_CRITICAL();
+    if (NULL != thread_id)
+    {
+        state = (uint32_t)osThreadGetState(thread_id);
+        stack_free = osThreadGetStackSpace(thread_id);
+    }
+
+    g_parameter_debug_response[0] = '\0';
+    if (!service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            "+PARAMDBG:BITS=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            bits) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",LOOPS=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            loop_count) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",STATE=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            state) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",STACK=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            stack_free) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",QCOUNT=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            queue_count) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",QSPACE=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            queue_space) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",PARSE=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            parse_loops) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",CTRL=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            control_loops) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            "\r\n"))
+    {
+        return;
+    }
+    (void)service_uart_send_text(g_parameter_debug_response);
+}
+#endif
 
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
 void service_control_link_debug_mark(
@@ -298,11 +630,19 @@ void service_uart_parse_thread(void *p_argument)
     (void)p_argument;
     for (;;)
     {
+#ifdef AT_TEST
+        service_uart_parse_debug_heartbeat();
+#endif
         (void)osMessageQueueGet(
             g_parse_mailbox,
             &notify_value,
             NULL,
             SERVICE_UART_POLL_PERIOD_MS);
+
+        if (bsp_uart_driver_receive_maintain())
+        {
+            service_uart_parser_reset();
+        }
 
         while (mid_circular_buffer_read(g_circular_buffer, &data))
         {
@@ -614,6 +954,10 @@ static void service_uart_parse_at_byte(const uint8_t data)
 static void service_uart_publish_at_line(void)
 {
     service_uart_at_message_t message;
+    osStatus_t queue_status = osError;
+#ifdef AT_TEST
+    bool trace_command = false;
+#endif
 
     (void)memset(&message, 0, sizeof(message));
 
@@ -631,14 +975,33 @@ static void service_uart_publish_at_line(void)
         g_at_line,
         (size_t)g_at_line_index + 1U);
 
-    if (osOK != osMessageQueuePut(
+#ifdef AT_TEST
+    trace_command = (0 != strcmp(message.data, "AT+TEST?"));
+    if (trace_command)
+    {
+        service_at_link_debug_begin();
+    }
+#endif
+
+    queue_status = osMessageQueuePut(
         g_parameter_queue,
         &message,
         0U,
-        0U))
+        0U);
+    if (osOK != queue_status)
     {
+#ifdef AT_TEST
+        service_uart_send_test_stage();
+        service_uart_send_parameter_debug();
+#endif
         (void)service_uart_send_text(SERVICE_UART_RESPONSE_BUSY);
     }
+#ifdef AT_TEST
+    else if (trace_command)
+    {
+        service_at_link_debug_mark(AT_LINK_BIT_LINE_QUEUED);
+    }
+#endif
 }
 
 /**

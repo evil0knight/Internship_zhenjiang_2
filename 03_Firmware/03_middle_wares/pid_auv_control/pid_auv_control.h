@@ -152,6 +152,9 @@ typedef struct
     float target_body_p_dps;               // 机体系 X 角速度目标，deg/s
     float target_body_q_dps;               // 机体系 Y 角速度目标，deg/s
     float target_body_r_dps;               // 机体系 Z 角速度目标，deg/s
+    float propeller_depth_m;               // 螺旋桨中心入水深度，m
+    float thrust_efficiency;               // 当前浅水推力效率，[0, 1]
+    float thrust_compensation_gain;        // 当前浅水推力补偿倍数
     thruster_mixer_input_t mixer;         // 六自由度混控输入
     thruster_mixer_feedback_t mixer_feedback; // 混控饱和反馈
 } pid_auv_control_calculation_t; // 整个系统的中间计算量
@@ -167,6 +170,10 @@ typedef struct
     float horizontal_output_limit;                // 水平输出限幅
     float manual_heave_output_limit;              // 手动升沉输出限幅
     float vertical_velocity_limit_mps;            // 垂向速度总限幅，m/s
+    float propeller_diameter_m;                    // 垂直螺旋桨直径，m
+    float surface_effect_critical_depth_ratio;     // 临界深度与桨径比
+    float minimum_thrust_efficiency;               // 水面最低推力效率
+    float propeller_depth_offset_m;                // 桨中心相对深度零点偏移，m
     float yaw_rate_limit_dps;                     // 偏航速度限幅，deg/s
     float roll_acceleration_limit_dps2;           // 横滚角加速度限幅
     float pitch_acceleration_limit_dps2;          // 俯仰角加速度限幅

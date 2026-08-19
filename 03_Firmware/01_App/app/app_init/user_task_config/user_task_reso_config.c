@@ -71,7 +71,7 @@ st_usertaskcfg_t st_usertaskcfg[USER_IDX_MAX] =
     {"auv_control", service_control_thread, 512U * 4U,
      osPriorityHigh, NULL, &g_service_control_input_arg},
 
-    {"parameter", service_parameter_thread, 192U * 4U,
+    {"parameter", service_parameter_thread, 384U * 4U,
      osPriorityLow, NULL, NULL},
 
     {"temp_dept_threa", temp_depth_thread, 128U * 4U,

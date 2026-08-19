@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime
+import json
 import math
 from pathlib import Path
 import socket
@@ -51,9 +53,12 @@ from auv_protocol import (
     AtLine,
     ControlCommand,
     MixedStreamDecoder,
+    ParameterDebugSnapshot,
     PidConfig,
+    TestAtSnapshot,
     TestControlSnapshot,
     TestI2cSnapshot,
+    TestStageSnapshot,
     build_control_frame,
     build_motor_query_command,
     build_motor_set_command,
@@ -65,9 +70,13 @@ from auv_protocol import (
     build_test_query_command,
     parse_pid_loop_line,
     parse_motor_line,
+    parse_parameter_debug_line,
     parse_sensor_line,
     parse_test_control_line,
+    parse_test_at_line,
     parse_test_i2c_line,
+    parse_test_stage_line,
+    parse_test_uart_line,
 )
 from send_firmware_ymodem import (
     DEFAULT_FIRMWARE,
@@ -131,6 +140,86 @@ class PidAtRequest:
     loop: int
     field: int
     command: bytes
+
+
+class SessionRecorder:
+    def __init__(self, directory: Path) -> None:
+        self._lock = threading.Lock()
+        self._file = None
+        self.path = None
+        self.error = None
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            self.path = directory / f"auv_station_{timestamp}.log"
+            self._file = self.path.open(
+                "a", encoding="utf-8", buffering=1)
+        except OSError as exc:
+            self.error = str(exc)
+
+    @staticmethod
+    def _wire_text(data: bytes) -> str:
+        parts = []
+        for value in data:
+            if value == 0x0D:
+                parts.append(r"\r")
+            elif value == 0x0A:
+                parts.append(r"\n")
+            elif value == 0x5C:
+                parts.append(r"\\")
+            elif 0x20 <= value <= 0x7E:
+                parts.append(chr(value))
+            else:
+                parts.append(f"\\x{value:02x}")
+        return "".join(parts)
+
+    def record(self, category: str, message: str) -> None:
+        text = str(message).replace("\r", r"\r").replace("\n", r"\n")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        with self._lock:
+            if self._file is not None:
+                self._file.write(f"[{timestamp}] {category} {text}\n")
+                self._file.flush()
+
+    def record_bytes(self, direction: str, data: bytes) -> None:
+        self.record(
+            direction,
+            f"[{len(data)} B] {self._wire_text(data)}",
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            if self._file is not None:
+                self._file.flush()
+                self._file.close()
+                self._file = None
+
+
+class RecordingTransport:
+    def __init__(self, transport, recorder: SessionRecorder) -> None:
+        self._transport = transport
+        self._recorder = recorder
+
+    def send(self, data: bytes) -> None:
+        self._recorder.record_bytes("TX", data)
+        try:
+            self._transport.send(data)
+        except Exception as exc:
+            self._recorder.record("TX_ERROR", str(exc))
+            raise
+
+    def receive(self, size: int = 512) -> bytes:
+        try:
+            data = self._transport.receive(size)
+        except Exception as exc:
+            self._recorder.record("RX_ERROR", str(exc))
+            raise
+        if data:
+            self._recorder.record_bytes("RX", data)
+        return data
+
+    def close(self) -> None:
+        self._transport.close()
 
 
 class TcpTransport:
@@ -302,6 +391,8 @@ class AuvStationWindow(QMainWindow):
         self.resize(1080, 760)
         self.setMinimumSize(940, 680)
         self.setStyleSheet(STYLE)
+        self.session_recorder = SessionRecorder(
+            Path(__file__).resolve().parent / "logs")
 
         self.transport = None
         self.connecting = False
@@ -334,11 +425,14 @@ class AuvStationWindow(QMainWindow):
         self.next_test_query = 0.0
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
+        self.test_uart_snapshot = None
+        self.test_at_snapshot = None
         self.firmware_active = False
         self.joystick_count = 0
         self.next_joystick_poll = 0.0
         self.axis_spins = {}
         self.invert_checks = {}
+        self.button_spins = {}
         self.link_signals = LinkSignals()
         self.link_signals.connected.connect(self._connected)
         self.link_signals.failed.connect(self._connect_failed)
@@ -352,6 +446,8 @@ class AuvStationWindow(QMainWindow):
         self.link_signals.firmware_failed.connect(self._firmware_failed)
 
         self._build_ui()
+        self._load_joystick_config()
+        self._connect_config_signals()
         pygame.init()
         pygame.joystick.init()
         self.refresh_serial_ports()
@@ -361,6 +457,10 @@ class AuvStationWindow(QMainWindow):
         self.control_timer.timeout.connect(self._control_tick)
         self.control_timer.start(round(SEND_PERIOD_S * 1000))
         self.log("地面站已启动，默认保持锁定")
+        if self.session_recorder.path is not None:
+            self.log(f"自动日志文件：{self.session_recorder.path}")
+        else:
+            self.log(f"自动日志创建失败：{self.session_recorder.error}")
         if smoke_test:
             QTimer.singleShot(3000, self.close)
 
@@ -381,6 +481,77 @@ class AuvStationWindow(QMainWindow):
         label = QLabel(text)
         label.setObjectName("muted")
         return label
+
+    def _joystick_config_path(self) -> Path:
+        return Path(__file__).resolve().parent / "joystick_config.json"
+
+    @staticmethod
+    def _clamp_spin(spin, value) -> None:
+        if spin is None or not isinstance(value, int):
+            return
+        spin.setValue(max(spin.minimum(), min(spin.maximum(), value)))
+
+    def _load_joystick_config(self) -> None:
+        path = self._joystick_config_path()
+        if not path.exists():
+            return
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            self.log(f"手柄配置读取失败：{exc}")
+            return
+        axes = config.get("axes")
+        if isinstance(axes, dict):
+            for name in ("lx", "ly", "rx", "ry"):
+                item = axes.get(name)
+                if isinstance(item, dict):
+                    self._clamp_spin(self.axis_spins.get(name), item.get("id"))
+                    check = self.invert_checks.get(name)
+                    if check is not None and isinstance(
+                            item.get("inverted"), bool):
+                        check.setChecked(item["inverted"])
+        buttons = config.get("buttons")
+        if isinstance(buttons, dict):
+            for name in ("start", "back", "lb", "rb"):
+                self._clamp_spin(self.button_spins.get(name),
+                                 buttons.get(name))
+        deadzone = config.get("deadzone")
+        if isinstance(deadzone, (int, float)):
+            self.deadzone_spin.setValue(float(deadzone))
+
+    def _save_joystick_config(self, *_args) -> None:
+        config = {
+            "axes": {
+                name: {
+                    "id": self.axis_spins[name].value(),
+                    "inverted": self.invert_checks[name].isChecked(),
+                }
+                for name in ("lx", "ly", "rx", "ry")
+            },
+            "buttons": {
+                name: self.button_spins[name].value()
+                for name in ("start", "back", "lb", "rb")
+            },
+            "deadzone": self.deadzone_spin.value(),
+        }
+        try:
+            self._joystick_config_path().write_text(
+                json.dumps(config, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.log(f"手柄配置保存失败：{exc}")
+
+    def _connect_config_signals(self) -> None:
+        for name in ("lx", "ly", "rx", "ry"):
+            self.axis_spins[name].valueChanged.connect(
+                self._save_joystick_config)
+            self.invert_checks[name].toggled.connect(
+                self._save_joystick_config)
+        for name in ("start", "back", "lb", "rb"):
+            self.button_spins[name].valueChanged.connect(
+                self._save_joystick_config)
+        self.deadzone_spin.valueChanged.connect(self._save_joystick_config)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -503,6 +674,25 @@ class AuvStationWindow(QMainWindow):
             mapping.addWidget(check)
         mapping.addStretch()
         instrument_layout.addLayout(mapping)
+
+        button_mapping = QHBoxLayout()
+        button_mapping.addWidget(self._muted("按键映射"))
+        button_defaults = {"start": 7, "back": 6, "lb": 4, "rb": 5}
+        for name, button_id in button_defaults.items():
+            button_mapping.addWidget(QLabel(name.upper()))
+            spin = QSpinBox()
+            spin.setRange(0, 31)
+            spin.setValue(button_id)
+            spin.setMaximumWidth(52)
+            self.button_spins[name] = spin
+            button_mapping.addWidget(spin)
+        button_mapping.addStretch()
+        instrument_layout.addLayout(button_mapping)
+        instrument_layout.addWidget(self._muted(
+            "按键编号：点 TEST 后按按键，日志会打印真实编号"))
+        self.raw_axis_label = QLabel("原始轴：未检测到手柄")
+        self.raw_axis_label.setObjectName("data")
+        instrument_layout.addWidget(self.raw_axis_label)
         body.addWidget(instrument_panel, 3)
 
         control_panel = self._panel()
@@ -756,6 +946,7 @@ class AuvStationWindow(QMainWindow):
         QTimer.singleShot(0, self._resize_pid_table)
 
     def log(self, message: str) -> None:
+        self.session_recorder.record("EVENT", message)
         self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {message}")
 
     def toggle_test_mode(self, checked: bool) -> None:
@@ -781,6 +972,8 @@ class AuvStationWindow(QMainWindow):
         self.next_test_query = time.monotonic() if enabled else 0.0
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
+        self.test_uart_snapshot = None
+        self.test_at_snapshot = None
         self.test_button.blockSignals(True)
         self.test_button.setChecked(enabled)
         self.test_button.setText("TEST ON" if enabled else "TEST")
@@ -793,6 +986,8 @@ class AuvStationWindow(QMainWindow):
         self.test_pending_deadline = 0.0
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
+        self.test_uart_snapshot = None
+        self.test_at_snapshot = None
         self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
         self.test_status.setText("TEST 失败")
         self.test_status.setToolTip(reason)
@@ -884,18 +1079,101 @@ class AuvStationWindow(QMainWindow):
                     f"最近位图 0x{snapshot.failure_bits:02X}")
         return "I2C 链路正常"
 
+    @staticmethod
+    def _describe_at_test(snapshot: TestAtSnapshot) -> str:
+        stages = (
+            "AT 行已进入参数队列",
+            "parameter 线程已取出消息",
+            "AT 命令表已匹配",
+            "PIDGET 处理函数已进入",
+            "PID 整环回包函数已进入",
+            "PID 配置读取已返回",
+            "PID 回包格式化已完成",
+            "UART 文本发送已进入",
+            "UART TX 互斥锁已获取",
+            "UART TX 已完成",
+            "PIDGET 处理已完成",
+        )
+        if snapshot.bits == 0:
+            return "尚未记录普通 AT 命令"
+        highest = snapshot.bits.bit_length() - 1
+        if highest < len(stages):
+            return stages[highest]
+        return f"未知阶段 bit {highest}"
+
+    @staticmethod
+    def _describe_test_stage(snapshot: TestStageSnapshot) -> str:
+        stages = (
+            "TEST 处理函数已进入",
+            "准备读取控制快照",
+            "控制快照读取完成",
+            "控制应答格式化完成",
+            "控制应答发送完成",
+            "I2C 应答格式化完成",
+            "I2C 应答发送完成",
+            "UART 快照读取完成",
+            "UART 应答格式化完成",
+            "UART 应答发送完成",
+            "AT 应答格式化完成",
+            "AT 应答发送完成",
+            "TEST 应答完整结束",
+        )
+        if snapshot.bits == 0:
+            return "尚未进入 TEST 处理函数"
+        highest = snapshot.bits.bit_length() - 1
+        if highest < len(stages):
+            return stages[highest]
+        return f"未知阶段 bit {highest}"
+
+    @staticmethod
+    def _describe_parameter_debug(snapshot: ParameterDebugSnapshot) -> str:
+        stages = (
+            "正在等待参数队列",
+            "参数队列等待已返回",
+            "已取到参数消息",
+            "参数消息处理已返回",
+            "电机测试超时检查已返回",
+        )
+        states = {
+            0: "Inactive",
+            1: "Ready",
+            2: "Running",
+            3: "Blocked/Suspended",
+            4: "Terminated",
+            0xFFFFFFFF: "Error",
+        }
+        if snapshot.bits == 0:
+            stage = "上一轮已完整结束，尚未开始下一轮"
+        else:
+            highest = snapshot.bits.bit_length() - 1
+            stage = stages[highest] if highest < len(stages) else \
+                f"未知阶段 bit {highest}"
+        state = states.get(
+            snapshot.thread_state,
+            f"未知状态 {snapshot.thread_state}")
+        return f"{stage}；线程={state}"
+
     def _complete_test_request(self) -> None:
         control = self.test_control_snapshot
         i2c = self.test_i2c_snapshot
-        if control is None or i2c is None:
+        uart = self.test_uart_snapshot
+        at = self.test_at_snapshot
+        if control is None or i2c is None or uart is None or at is None:
             self._test_request_failed("诊断应答不完整")
             return
         control_text = self._describe_control_test(control)
         i2c_text = self._describe_i2c_test(i2c)
+        uart_text = ("UART RX 正常" if uart.error_count == 0 else
+                     "UART RX 已自动恢复")
+        at_text = self._describe_at_test(at)
+        if uart.recovery_pending or uart.recovery_failure_count:
+            uart_text = "UART RX 恢复异常"
         test_ok = control_text == "控制链路完整" and not i2c.error \
-            and not i2c.bits
+            and not i2c.bits and not uart.recovery_pending \
+            and not uart.recovery_failure_count
         self.test_status.setText("TEST 正常" if test_ok else "TEST 查看日志")
-        self.test_status.setToolTip(f"{control_text}；{i2c_text}")
+        self.test_status.setToolTip(
+            f"{control_text}；{i2c_text}；{uart_text}；{at_text}")
         self.log(
             f"TEST 控制：{control_text}；BITS=0x{control.bits:08X}，"
             f"FLAGS=0x{control.flags:02X}，AXIS={control.axis}，"
@@ -904,14 +1182,52 @@ class AuvStationWindow(QMainWindow):
         self.log(
             f"TEST I2C：{i2c_text}；BITS=0x{i2c.bits:02X}，"
             f"LAST=0x{i2c.failure_bits:02X}，DONE={i2c.complete_count}，"
-            f"FAIL={i2c.failure_count}")
+            f"FAIL={i2c.failure_count}，RECOVER={i2c.recovery_count}，"
+            f"RECOVER_FAIL={i2c.recovery_failure_count}，"
+            f"PULSES={i2c.recovery_clock_pulses}，"
+            f"SCL={i2c.scl}，SDA={i2c.sda}，BUSY={i2c.busy}")
+        self.log(
+            f"TEST UART：{uart_text}；ERR=0x{uart.last_error:08X}，"
+            f"ERRORS={uart.error_count}，ORE={uart.overrun_count}，"
+            f"FE={uart.framing_count}，NE={uart.noise_count}，"
+            f"PE={uart.parity_count}，RECOVER={uart.recovery_count}，"
+            f"FAIL={uart.recovery_failure_count}，"
+            f"PENDING={int(uart.recovery_pending)}")
+        self.log(f"TEST AT：{at_text}；BITS=0x{at.bits:08X}")
         self.test_pending = False
         self.test_pending_deadline = 0.0
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
+        self.test_uart_snapshot = None
+        self.test_at_snapshot = None
         self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
 
     def _handle_test_at_line(self, line: str) -> bool:
+        if line.startswith("+PARAMDBG:"):
+            try:
+                parameter = parse_parameter_debug_line(line)
+                description = self._describe_parameter_debug(parameter)
+                self.log(
+                    f"TEST parameter 主循环：{description}；"
+                    f"BITS=0x{parameter.bits:08X}，"
+                    f"LOOPS={parameter.loop_count}，"
+                    f"STACK_FREE={parameter.stack_free_bytes} 字节，"
+                    f"QUEUE={parameter.queue_count}/"
+                    f"{parameter.queue_count + parameter.queue_space}")
+            except ValueError as exc:
+                self.log(f"TEST parameter 诊断解析失败：{exc}")
+            return True
+        if line.startswith("+TESTSTAGE:"):
+            try:
+                stage = parse_test_stage_line(line)
+                description = self._describe_test_stage(stage)
+                self.log(
+                    f"TEST parameter 停止阶段：{description}；"
+                    f"BITS=0x{stage.bits:08X}，"
+                    f"STACK_FREE={stage.stack_free_bytes} 字节")
+            except ValueError as exc:
+                self.log(f"TEST 阶段诊断解析失败：{exc}")
+            return True
         if not self.test_pending:
             return False
         if line.startswith("+TESTCTRL:"):
@@ -923,6 +1239,18 @@ class AuvStationWindow(QMainWindow):
         if line.startswith("+TESTI2C:"):
             try:
                 self.test_i2c_snapshot = parse_test_i2c_line(line)
+            except ValueError as exc:
+                self._test_request_failed(str(exc))
+            return True
+        if line.startswith("+TESTUART:"):
+            try:
+                self.test_uart_snapshot = parse_test_uart_line(line)
+            except ValueError as exc:
+                self._test_request_failed(str(exc))
+            return True
+        if line.startswith("+TESTAT:"):
+            try:
+                self.test_at_snapshot = parse_test_at_line(line)
             except ValueError as exc:
                 self._test_request_failed(str(exc))
             return True
@@ -953,6 +1281,8 @@ class AuvStationWindow(QMainWindow):
         self.test_pending_deadline = now + TEST_REQUEST_TIMEOUT_S
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
+        self.test_uart_snapshot = None
+        self.test_at_snapshot = None
         self.test_status.setText("TEST 查询中")
 
     def query_sensor(self) -> None:
@@ -1490,6 +1820,14 @@ class AuvStationWindow(QMainWindow):
     def _stream_event_received(self, transport, event) -> None:
         if self.transport is not transport:
             return
+        if isinstance(event, AtLine):
+            self.session_recorder.record("PARSED_AT", event.text)
+        elif isinstance(event, BinaryFrame):
+            self.session_recorder.record(
+                "PARSED_FRAME",
+                f"TYPE=0x{event.message_type:02X} "
+                f"SEQ={event.sequence} PAYLOAD={len(event.payload)}B",
+            )
         if not isinstance(event, AtLine):
             return
         self._at_line_received(event.text)
@@ -1626,9 +1964,14 @@ class AuvStationWindow(QMainWindow):
 
         def worker() -> None:
             try:
-                transport = (SerialTransport(settings[1], settings[2])
-                             if settings[0] == "serial"
-                             else TcpTransport(settings[1], settings[2]))
+                raw_transport = (
+                    SerialTransport(settings[1], settings[2])
+                    if settings[0] == "serial"
+                    else TcpTransport(settings[1], settings[2]))
+                transport = RecordingTransport(
+                    raw_transport,
+                    self.session_recorder,
+                )
                 self.link_signals.connected.emit(transport, settings)
             except Exception as exc:
                 self.link_signals.failed.emit(str(exc))
@@ -1766,11 +2109,16 @@ class AuvStationWindow(QMainWindow):
         if self.joystick is None:
             return
         count = self.joystick.get_numbuttons()
+
+        def pressed(name: str) -> bool:
+            index = self.button_spins[name].value()
+            return index < count and bool(self.joystick.get_button(index))
+
         current = {
-            "start": count > 7 and bool(self.joystick.get_button(7)),
-            "back": count > 6 and bool(self.joystick.get_button(6)),
-            "lb": count > 4 and bool(self.joystick.get_button(4)),
-            "rb": count > 5 and bool(self.joystick.get_button(5)),
+            "start": pressed("start"),
+            "back": pressed("back"),
+            "lb": pressed("lb"),
+            "rb": pressed("rb"),
         }
         pressed_button_ids = {
             index for index in range(count)
@@ -1792,6 +2140,16 @@ class AuvStationWindow(QMainWindow):
             self.gear_buttons[min(2, self._gear() + 1)].setChecked(True)
         self.previous_buttons = current
         self.previous_pressed_button_ids = pressed_button_ids
+
+    def _update_raw_axis_label(self) -> None:
+        if self.joystick is None:
+            self.raw_axis_label.setText("原始轴：未检测到手柄")
+            return
+        count = self.joystick.get_numaxes()
+        parts = []
+        for index in range(min(count, 6)):
+            parts.append(f"A{index}{self.joystick.get_axis(index):+.2f}")
+        self.raw_axis_label.setText("原始轴  " + "  ".join(parts))
 
     def _control_tick(self) -> None:
         try:
@@ -1816,6 +2174,7 @@ class AuvStationWindow(QMainWindow):
             lx = ly = rx = ry = 0
         self.left_scope.set_values(lx, ly)
         self.right_scope.set_values(rx, ry)
+        self._update_raw_axis_label()
 
         if self.transport is not None:
             flags = (FLAG_ARMED if self.armed else 0) | \
@@ -1853,6 +2212,8 @@ class AuvStationWindow(QMainWindow):
         if self.joystick is not None:
             self.joystick.quit()
         pygame.quit()
+        self.session_recorder.record("EVENT", "地面站退出")
+        self.session_recorder.close()
         event.accept()
 
 

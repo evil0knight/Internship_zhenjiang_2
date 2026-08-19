@@ -21,6 +21,7 @@
 #include "service_parameter.h"
 
 #include "bsp_adapter_port_motor.h"
+#include "bsp_uart_driver.h"
 #include "boot_flag.h"
 #include "i2c_port.h"
 #include "service_control.h"
@@ -46,12 +47,6 @@
 #define SERVICE_PARAMETER_ANGLE_SCALE      100.0F
 #define SERVICE_PARAMETER_INT16_MAX        32767.0F
 #define SERVICE_PARAMETER_INT16_MIN        (-32768.0F)
-
-#ifdef I2C_DIAGNOSTIC_TEST
-#define SERVICE_PARAMETER_I2C_LOG_SIZE        192U
-#define SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS 1000U
-#define SERVICE_PARAMETER_I2C_STUCK_MS         200U
-#endif
 
 #define SERVICE_PARAMETER_COMMAND_AT       "AT"
 #define SERVICE_PARAMETER_COMMAND_MOTOR    "AT+MOTOR="
@@ -203,9 +198,6 @@ static bool service_parameter_command_matches(
 static bool service_parameter_motor_is_active(void);
 static void service_parameter_motor_clear(void);
 static void service_parameter_check_motor_timeout(void);
-#ifdef I2C_DIAGNOSTIC_TEST
-static void service_parameter_check_i2c_diagnostic(void);
-#endif
 static int16_t service_parameter_angle_to_i16(float angle);
 static void service_parameter_send_parse_error(
     service_parameter_parse_result_t result);
@@ -221,11 +213,6 @@ static uint32_t g_last_motor_command_ms = 0U;
 static char g_parameter_response[SERVICE_PARAMETER_RESPONSE_SIZE] = {0};
 #ifdef AT_TEST
 static char g_test_response[400] = {0};
-#endif
-#ifdef I2C_DIAGNOSTIC_TEST
-static char g_i2c_diagnostic_log[SERVICE_PARAMETER_I2C_LOG_SIZE] = {0};
-static uint32_t g_i2c_last_failure_count = 0U;
-static uint32_t g_i2c_last_log_ms = 0U;
 #endif
 
 static const service_parameter_pid_loop_entry_t g_pid_loop_table[] =
@@ -346,10 +333,6 @@ bool service_parameter_init(
 
     g_parameter_queue = parameter_queue;
     service_parameter_motor_clear();
-#ifdef I2C_DIAGNOSTIC_TEST
-    g_i2c_last_failure_count = 0U;
-    g_i2c_last_log_ms = 0U;
-#endif
     return true;
 }
 
@@ -381,24 +364,51 @@ void service_parameter_deinit(void)
 void service_parameter_thread(void *p_argument)
 {
     service_uart_at_message_t message;
+    osStatus_t queue_status = osError;
 
     (void)p_argument;
     (void)memset(&message, 0, sizeof(message));
+#ifdef AT_TEST
+    service_parameter_thread_debug_register(osThreadGetId());
+#endif
 
     for (;;)
     {
-        if (osOK == osMessageQueueGet(
+#ifdef AT_TEST
+        service_parameter_thread_debug_iteration_begin();
+#endif
+        queue_status = osMessageQueueGet(
             g_parameter_queue,
             &message,
             NULL,
-            SERVICE_PARAMETER_POLL_PERIOD_MS))
+            SERVICE_PARAMETER_POLL_PERIOD_MS);
+#ifdef AT_TEST
+        service_parameter_thread_debug_mark(
+            PARAMETER_THREAD_BIT_QUEUE_RETURNED);
+#endif
+        if (osOK == queue_status)
         {
+#ifdef AT_TEST
+            service_parameter_thread_debug_mark(
+                PARAMETER_THREAD_BIT_MESSAGE_RECEIVED);
+            if (0 != strcmp(message.data, SERVICE_PARAMETER_COMMAND_TEST_Q))
+            {
+                service_at_link_debug_mark(
+                    AT_LINK_BIT_PARAMETER_DEQUEUED);
+            }
+#endif
             service_parameter_process_message(&message);
+#ifdef AT_TEST
+            service_parameter_thread_debug_mark(
+                PARAMETER_THREAD_BIT_PROCESS_RETURNED);
+#endif
         }
 
         service_parameter_check_motor_timeout();
-#ifdef I2C_DIAGNOSTIC_TEST
-        service_parameter_check_i2c_diagnostic();
+#ifdef AT_TEST
+        service_parameter_thread_debug_mark(
+            PARAMETER_THREAD_BIT_TIMEOUT_CHECK_RETURNED);
+        service_parameter_thread_debug_iteration_complete();
 #endif
     }
 }
@@ -434,6 +444,14 @@ void service_parameter_process_message(
             &g_command_table[index],
             p_message->data))
         {
+#ifdef AT_TEST
+            if (0 != strcmp(
+                    p_message->data,
+                    SERVICE_PARAMETER_COMMAND_TEST_Q))
+            {
+                service_at_link_debug_mark(AT_LINK_BIT_COMMAND_MATCHED);
+            }
+#endif
             g_command_table[index].pf_handler(p_message);
             return;
         }
@@ -665,15 +683,24 @@ static void service_parameter_handle_test_query(
     const service_uart_at_message_t * const p_message)
 {
     service_control_diagnostic_snapshot_t control = {0};
+    bsp_uart_rx_diagnostic_t uart = {0};
     uint32_t i2c_age_ms = 0U;
     int text_length = 0;
 
     (void)p_message;
+    service_test_handler_debug_begin(
+        osThreadGetStackSpace(osThreadGetId()));
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_CONTROL_SNAPSHOT_STARTED,
+        osThreadGetStackSpace(osThreadGetId()));
     if (!service_control_diagnostic_snapshot_get(&control))
     {
         (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
         return;
     }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_CONTROL_SNAPSHOT_COMPLETE,
+        osThreadGetStackSpace(osThreadGetId()));
 
     text_length = snprintf(
         g_test_response,
@@ -708,19 +735,26 @@ static void service_parameter_handle_test_query(
         (int)control.motor_output[7],
         (unsigned long)control.frame_count,
         (unsigned long)control.complete_count);
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_CONTROL_FORMATTED,
+        osThreadGetStackSpace(osThreadGetId()));
     if ((0 >= text_length) ||
         ((int)sizeof(g_test_response) <= text_length) ||
         !service_uart_send_text(g_test_response))
     {
         return;
     }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_CONTROL_SENT,
+        osThreadGetStackSpace(osThreadGetId()));
 
     i2c_age_ms = osKernelGetTickCount() - g_i2c_debug_progress_ms;
     text_length = snprintf(
         g_test_response,
         sizeof(g_test_response),
         "+TESTI2C:BITS=0x%02lX,LAST_BITS=0x%02lX,ERR=%lu,"
-        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu\r\n",
+        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu,RECOVER=%lu,"
+        "RECOVER_FAIL=%lu,PULSES=%lu,SCL=%lu,SDA=%lu,BUSY=%lu\r\n",
         (unsigned long)g_i2c_debug_bits,
         (unsigned long)g_i2c_debug_failure_bits,
         (unsigned long)g_i2c_debug_error,
@@ -728,15 +762,85 @@ static void service_parameter_handle_test_query(
         (unsigned long)g_i2c_debug_hal_status,
         (unsigned long)i2c_age_ms,
         (unsigned long)g_i2c_debug_complete_count,
-        (unsigned long)g_i2c_debug_failure_count);
+        (unsigned long)g_i2c_debug_failure_count,
+        (unsigned long)g_i2c_debug_recovery_count,
+        (unsigned long)g_i2c_debug_recovery_failure_count,
+        (unsigned long)g_i2c_debug_recovery_clock_pulses,
+        (unsigned long)g_i2c_debug_recovery_scl,
+        (unsigned long)g_i2c_debug_recovery_sda,
+        (unsigned long)g_i2c_debug_recovery_busy);
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_I2C_FORMATTED,
+        osThreadGetStackSpace(osThreadGetId()));
     if ((0 >= text_length) ||
         ((int)sizeof(g_test_response) <= text_length) ||
         !service_uart_send_text(g_test_response))
     {
         return;
     }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_I2C_SENT,
+        osThreadGetStackSpace(osThreadGetId()));
 
-    (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+    if (!bsp_uart_driver_rx_diagnostic_get(&uart))
+    {
+        (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+        return;
+    }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_UART_SNAPSHOT_COMPLETE,
+        osThreadGetStackSpace(osThreadGetId()));
+    text_length = snprintf(
+        g_test_response,
+        sizeof(g_test_response),
+        "+TESTUART:ERR=0x%08lX,ERRORS=%lu,ORE=%lu,FE=%lu,NE=%lu,"
+        "PE=%lu,RECOVER=%lu,FAIL=%lu,PENDING=%u\r\n",
+        (unsigned long)uart.last_error,
+        (unsigned long)uart.error_count,
+        (unsigned long)uart.overrun_count,
+        (unsigned long)uart.framing_count,
+        (unsigned long)uart.noise_count,
+        (unsigned long)uart.parity_count,
+        (unsigned long)uart.recovery_count,
+        (unsigned long)uart.recovery_failure_count,
+        uart.recovery_pending ? 1U : 0U);
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_UART_FORMATTED,
+        osThreadGetStackSpace(osThreadGetId()));
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_test_response) <= text_length) ||
+        !service_uart_send_text(g_test_response))
+    {
+        return;
+    }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_UART_SENT,
+        osThreadGetStackSpace(osThreadGetId()));
+
+    text_length = snprintf(
+        g_test_response,
+        sizeof(g_test_response),
+        "+TESTAT:BITS=0x%08lX\r\n",
+        (unsigned long)service_at_link_debug_get());
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_AT_FORMATTED,
+        osThreadGetStackSpace(osThreadGetId()));
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_test_response) <= text_length) ||
+        !service_uart_send_text(g_test_response))
+    {
+        return;
+    }
+    service_test_handler_debug_mark(
+        TEST_HANDLER_BIT_AT_SENT,
+        osThreadGetStackSpace(osThreadGetId()));
+
+    if (service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK))
+    {
+        service_test_handler_debug_mark(
+            TEST_HANDLER_BIT_COMPLETE,
+            osThreadGetStackSpace(osThreadGetId()));
+    }
 }
 #endif
 
@@ -841,6 +945,10 @@ static void service_parameter_handle_pid_get(
         SERVICE_PARAMETER_PARSE_OK;
     int text_length = 0;
 
+#ifdef AT_TEST
+    service_at_link_debug_mark(AT_LINK_BIT_PID_GET_ENTERED);
+#endif
+
     if (NULL == strchr(p_cursor, ','))
     {
         if (!service_parameter_find_pid_loop(
@@ -856,7 +964,12 @@ static void service_parameter_handle_pid_get(
             (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
             return;
         }
-        (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+        if (service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK))
+        {
+#ifdef AT_TEST
+            service_at_link_debug_mark(AT_LINK_BIT_PID_GET_COMPLETE);
+#endif
+        }
         return;
     }
 
@@ -1525,12 +1638,22 @@ static bool service_parameter_send_pid_loop(
     const pid_auv_control_pid_loop_t loop)
 {
     pid_controller_config_t config = {0};
+    pid_auv_control_status_t config_status = PID_AUV_CONTROL_ERROR_STATE;
+    bool send_status = false;
     int text_length = 0;
 
-    if ((PID_AUV_LOOP_COUNT <= loop) ||
-        (PID_AUV_CONTROL_OK != service_control_pid_config_get(
-            loop,
-            &config)))
+#ifdef AT_TEST
+    service_at_link_debug_mark(AT_LINK_BIT_PID_LOOP_SEND_ENTERED);
+#endif
+    if (PID_AUV_LOOP_COUNT <= loop)
+    {
+        return false;
+    }
+    config_status = service_control_pid_config_get(loop, &config);
+#ifdef AT_TEST
+    service_at_link_debug_mark(AT_LINK_BIT_PID_CONFIG_READ);
+#endif
+    if (PID_AUV_CONTROL_OK != config_status)
     {
         return false;
     }
@@ -1556,7 +1679,16 @@ static bool service_parameter_send_pid_loop(
     {
         return false;
     }
-    return service_uart_send_text(g_parameter_response);
+#ifdef AT_TEST
+    service_at_link_debug_mark(AT_LINK_BIT_PID_RESPONSE_FORMATTED);
+    service_at_link_debug_mark(AT_LINK_BIT_UART_SEND_ENTERED);
+    service_at_link_debug_tx_set_active(true);
+#endif
+    send_status = service_uart_send_text(g_parameter_response);
+#ifdef AT_TEST
+    service_at_link_debug_tx_set_active(false);
+#endif
+    return send_status;
 }
 
 /**
@@ -1654,48 +1786,6 @@ static void service_parameter_check_motor_timeout(void)
         service_parameter_motor_clear();
     }
 }
-
-#ifdef I2C_DIAGNOSTIC_TEST
-static void service_parameter_check_i2c_diagnostic(void)
-{
-    uint32_t now_ms = osKernelGetTickCount();
-    uint32_t progress_age_ms = now_ms - g_i2c_debug_progress_ms;
-    bool new_failure =
-        (g_i2c_debug_failure_count != g_i2c_last_failure_count);
-    bool stuck = (0U != g_i2c_debug_bits) &&
-        (SERVICE_PARAMETER_I2C_STUCK_MS <= progress_age_ms);
-    int text_length = 0;
-
-    g_i2c_last_failure_count = g_i2c_debug_failure_count;
-    if ((!new_failure && !stuck) ||
-        ((0U != g_i2c_last_log_ms) &&
-         ((now_ms - g_i2c_last_log_ms) <
-          SERVICE_PARAMETER_I2C_LOG_INTERVAL_MS)))
-    {
-        return;
-    }
-
-    text_length = snprintf(
-        g_i2c_diagnostic_log,
-        sizeof(g_i2c_diagnostic_log),
-        "+I2CDBG:BITS=0x%02lX,LAST_BITS=0x%02lX,ERR=%lu,"
-        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu\r\n",
-        (unsigned long)g_i2c_debug_bits,
-        (unsigned long)g_i2c_debug_failure_bits,
-        (unsigned long)g_i2c_debug_error,
-        (unsigned long)g_i2c_debug_failure_operation,
-        (unsigned long)g_i2c_debug_hal_status,
-        (unsigned long)progress_age_ms,
-        (unsigned long)g_i2c_debug_complete_count,
-        (unsigned long)g_i2c_debug_failure_count);
-    g_i2c_last_log_ms = now_ms;
-    if ((0 < text_length) &&
-        ((int)sizeof(g_i2c_diagnostic_log) > text_length))
-    {
-        (void)service_uart_send_text(g_i2c_diagnostic_log);
-    }
-}
-#endif
 
 /**
  * @brief Convert a degree value to saturated 0.01-degree units.

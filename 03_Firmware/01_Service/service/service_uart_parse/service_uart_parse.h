@@ -44,6 +44,73 @@
 
 //******************************** Typedef **********************************//
 
+#ifdef AT_TEST
+typedef enum
+{
+    AT_LINK_BIT_LINE_QUEUED = (1UL << 0),
+    AT_LINK_BIT_PARAMETER_DEQUEUED = (1UL << 1),
+    AT_LINK_BIT_COMMAND_MATCHED = (1UL << 2),
+    AT_LINK_BIT_PID_GET_ENTERED = (1UL << 3),
+    AT_LINK_BIT_PID_LOOP_SEND_ENTERED = (1UL << 4),
+    AT_LINK_BIT_PID_CONFIG_READ = (1UL << 5),
+    AT_LINK_BIT_PID_RESPONSE_FORMATTED = (1UL << 6),
+    AT_LINK_BIT_UART_SEND_ENTERED = (1UL << 7),
+    AT_LINK_BIT_UART_MUTEX_ACQUIRED = (1UL << 8),
+    AT_LINK_BIT_UART_TX_COMPLETE = (1UL << 9),
+    AT_LINK_BIT_PID_GET_COMPLETE = (1UL << 10)
+} at_link_diagnostic_bit_t;
+
+typedef enum
+{
+    TEST_HANDLER_BIT_ENTERED = (1UL << 0),
+    TEST_HANDLER_BIT_CONTROL_SNAPSHOT_STARTED = (1UL << 1),
+    TEST_HANDLER_BIT_CONTROL_SNAPSHOT_COMPLETE = (1UL << 2),
+    TEST_HANDLER_BIT_CONTROL_FORMATTED = (1UL << 3),
+    TEST_HANDLER_BIT_CONTROL_SENT = (1UL << 4),
+    TEST_HANDLER_BIT_I2C_FORMATTED = (1UL << 5),
+    TEST_HANDLER_BIT_I2C_SENT = (1UL << 6),
+    TEST_HANDLER_BIT_UART_SNAPSHOT_COMPLETE = (1UL << 7),
+    TEST_HANDLER_BIT_UART_FORMATTED = (1UL << 8),
+    TEST_HANDLER_BIT_UART_SENT = (1UL << 9),
+    TEST_HANDLER_BIT_AT_FORMATTED = (1UL << 10),
+    TEST_HANDLER_BIT_AT_SENT = (1UL << 11),
+    TEST_HANDLER_BIT_COMPLETE = (1UL << 12)
+} test_handler_diagnostic_bit_t;
+
+typedef enum
+{
+    PARAMETER_THREAD_BIT_QUEUE_WAIT = (1UL << 0),
+    PARAMETER_THREAD_BIT_QUEUE_RETURNED = (1UL << 1),
+    PARAMETER_THREAD_BIT_MESSAGE_RECEIVED = (1UL << 2),
+    PARAMETER_THREAD_BIT_PROCESS_RETURNED = (1UL << 3),
+    PARAMETER_THREAD_BIT_TIMEOUT_CHECK_RETURNED = (1UL << 4)
+} parameter_thread_diagnostic_bit_t;
+
+extern volatile uint32_t g_at_link_debug_bits;
+extern volatile uint32_t g_uart_parse_debug_loop_count;
+extern volatile uint32_t g_control_debug_loop_count;
+extern volatile uint32_t g_parameter_thread_debug_bits;
+extern volatile uint32_t g_parameter_thread_debug_loop_count;
+
+void service_at_link_debug_begin(void);
+void service_uart_parse_debug_heartbeat(void);
+void service_control_debug_heartbeat(void);
+void service_at_link_debug_mark(uint32_t bits);
+uint32_t service_at_link_debug_get(void);
+void service_at_link_debug_tx_set_active(bool active);
+bool service_at_link_debug_tx_is_active(void);
+void service_test_handler_debug_begin(uint32_t stack_free_bytes);
+void service_test_handler_debug_mark(
+    uint32_t bits,
+    uint32_t stack_free_bytes);
+uint32_t service_test_handler_debug_bits_get(void);
+uint32_t service_test_handler_debug_stack_get(void);
+void service_parameter_thread_debug_register(osThreadId_t thread_id);
+void service_parameter_thread_debug_iteration_begin(void);
+void service_parameter_thread_debug_mark(uint32_t bits);
+void service_parameter_thread_debug_iteration_complete(void);
+#endif
+
 /**
  * @brief Describe the UART mixed-protocol contract.
  *        描述 UART 混合协议约定。
