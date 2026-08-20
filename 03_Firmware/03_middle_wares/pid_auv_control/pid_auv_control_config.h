@@ -49,8 +49,8 @@
 #define PID_AUV_CONTROL_STICK_SCALE   0.001F                // 摇杆指令比例
 #define PID_AUV_CONTROL_MIN_DT_S      0.001F                // 最小控制周期
 #define PID_AUV_CONTROL_MAX_DT_S      0.020F                // 最大控制周期
-#define PID_AUV_CONTROL_LEVEL_ROLL_DEG  1.45F               // 平底横滚基准
-#define PID_AUV_CONTROL_LEVEL_PITCH_DEG 4.65F               // 平底俯仰基准
+#define PID_AUV_CONTROL_LEVEL_ROLL_DEG  3.3F                // 固定横滚目标
+#define PID_AUV_CONTROL_LEVEL_PITCH_DEG 5.0F                // 固定俯仰目标
 
 //**************** Surface Effect Compensation 水面效应补偿 *************//
 
@@ -120,8 +120,8 @@
 
 //******************** Roll Angle PID 横滚角度环参数 **********************//
 
-#define PID_AUV_CONTROL_ROLL_ANGLE_KP          3.0F  // 比例系数
-#define PID_AUV_CONTROL_ROLL_ANGLE_KI          0.03F  // 积分系数
+#define PID_AUV_CONTROL_ROLL_ANGLE_KP          2.0F  // 比例系数
+#define PID_AUV_CONTROL_ROLL_ANGLE_KI          0.02F  // 积分系数
 #define PID_AUV_CONTROL_ROLL_ANGLE_KD          0.0F  // 微分系数
 #define PID_AUV_CONTROL_ROLL_ANGLE_DEAD_BAND   1.0F  // 角度误差死区
 #define PID_AUV_CONTROL_ROLL_ANGLE_MAX_OUTPUT  60.0F // 角速度输出限幅
@@ -141,8 +141,8 @@
 
 //******************* Pitch Angle PID 俯仰角度环参数 **********************//
 
-#define PID_AUV_CONTROL_PITCH_ANGLE_KP          3.0F  // 比例系数
-#define PID_AUV_CONTROL_PITCH_ANGLE_KI          0.03F  // 积分系数
+#define PID_AUV_CONTROL_PITCH_ANGLE_KP          2.0F  // 比例系数
+#define PID_AUV_CONTROL_PITCH_ANGLE_KI          0.02F  // 积分系数
 #define PID_AUV_CONTROL_PITCH_ANGLE_KD          0.5F  // 微分系数
 #define PID_AUV_CONTROL_PITCH_ANGLE_DEAD_BAND   1.0F  // 角度误差死区
 #define PID_AUV_CONTROL_PITCH_ANGLE_MAX_OUTPUT  60.0F // 角速度输出限幅
@@ -232,6 +232,11 @@
 #define PID_AUV_CONTROL_MIXER_OUTPUT_LIMIT 1000.0F // 推进器输出限幅
 #define PID_AUV_CONTROL_ROLL_PITCH_LIMIT   600.0F  // 单电机横滚俯仰总修正
 #define PID_AUV_CONTROL_YAW_LIMIT          600.0F  // 单电机偏航修正
+#define PID_AUV_CONTROL_YAW_MINIMUM_OUTPUT 65.0F   // 偏航电机最小有效输出
+
+// 偏航低输出分级：每跨过 1/4 最小有效输出，多启用一个水平推进器
+#define PID_AUV_CONTROL_YAW_STAGE_STEP       16.5F
+#define PID_AUV_CONTROL_YAW_STAGE_HYSTERESIS 2.0F
 
 //****************** Operation Limits 操控限幅参数 ************************//
 

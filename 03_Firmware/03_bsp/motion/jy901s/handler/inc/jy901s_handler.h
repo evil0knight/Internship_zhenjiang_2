@@ -25,6 +25,23 @@ typedef enum
     JY901S_HANDLER_RESERVED = 0x7FFFFFFF
 } jy901s_handler_status_t;
 
+typedef enum
+{
+    JY901S_THREAD_BIT_INIT_ENTERED = (1UL << 0),
+    JY901S_THREAD_BIT_INIT_RETURNED = (1UL << 1),
+    JY901S_THREAD_BIT_SAMPLE_ENTERED = (1UL << 2),
+    JY901S_THREAD_BIT_SAMPLE_RETURNED = (1UL << 3),
+    JY901S_THREAD_BIT_CALLBACK_RETURNED = (1UL << 4),
+    JY901S_THREAD_BIT_DELAY_ENTERED = (1UL << 5),
+    JY901S_THREAD_BIT_DELAY_RETURNED = (1UL << 6),
+    JY901S_THREAD_BIT_SAMPLE_COMPLETE = (1UL << 7),
+    JY901S_THREAD_BIT_RECOVERY_ENTERED = (1UL << 8),
+    JY901S_THREAD_BIT_RECOVERY_RETURNED = (1UL << 9)
+} jy901s_thread_diagnostic_bit_t;
+
+extern volatile uint32_t g_jy901s_thread_debug_bits;
+extern volatile uint32_t g_jy901s_thread_debug_loop_count;
+
 typedef void (*jy901s_data_callback_t)(
     jy901s_handler_status_t status,
     const jy901s_sample_t *p_sample,

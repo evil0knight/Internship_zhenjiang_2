@@ -124,6 +124,7 @@ void service_parameter_thread_debug_iteration_complete(void);
  * AT+MOTOR?
  * AT+MSTOP
  * AT+SENSOR?
+ * AT+PIDTARGET?
  * AT+PIDSET=<LOOP>,<FIELD>,<VALUE>
  * AT+PIDGET=<LOOP>,<FIELD>
  * AT+HELP

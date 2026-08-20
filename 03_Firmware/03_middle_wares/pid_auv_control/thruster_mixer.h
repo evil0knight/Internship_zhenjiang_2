@@ -47,6 +47,7 @@ typedef struct
     float output_limit;                           // 推进器输出限幅
     float roll_pitch_limit;                       // 横滚俯仰总修正限幅
     float yaw_limit;                              // 偏航修正限幅
+    float yaw_minimum_output;                     // 偏航最小有效输出
 } thruster_mixer_config_t; // 整个系统的八推进器混控参数
 
 typedef struct
@@ -58,6 +59,8 @@ typedef struct
     float roll;  // 横滚控制量
     float pitch; // 俯仰控制量
     float yaw;   // 偏航控制量
+    uint8_t yaw_motor_mask; // 偏航分量使用的水平推进器位掩码
+    bool yaw_motor_mask_valid; // false 时保持传统四电机偏航混控
 } thruster_mixer_input_t; // 整个系统的六自由度控制量
 
 typedef struct

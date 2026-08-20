@@ -53,6 +53,7 @@
 #define SERVICE_PARAMETER_COMMAND_MOTOR_Q  "AT+MOTOR?"
 #define SERVICE_PARAMETER_COMMAND_MSTOP    "AT+MSTOP"
 #define SERVICE_PARAMETER_COMMAND_SENSOR_Q "AT+SENSOR?"
+#define SERVICE_PARAMETER_COMMAND_PID_TARGET_Q "AT+PIDTARGET?"
 #define SERVICE_PARAMETER_COMMAND_TEST_Q   "AT+TEST?"
 #define SERVICE_PARAMETER_COMMAND_PID_SET  "AT+PIDSET="
 #define SERVICE_PARAMETER_COMMAND_PID_GET  "AT+PIDGET="
@@ -137,6 +138,8 @@ static void service_parameter_handle_motor_query(
 static void service_parameter_handle_motor_stop(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_sensor_query(
+    const service_uart_at_message_t *p_message);
+static void service_parameter_handle_pid_target_query(
     const service_uart_at_message_t *p_message);
 #ifdef AT_TEST
 static void service_parameter_handle_test_query(
@@ -272,6 +275,11 @@ static const service_parameter_command_entry_t g_command_table[] =
         SERVICE_PARAMETER_COMMAND_SENSOR_Q,
         SERVICE_PARAMETER_MATCH_EXACT,
         service_parameter_handle_sensor_query
+    },
+    {
+        SERVICE_PARAMETER_COMMAND_PID_TARGET_Q,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_pid_target_query
     },
 #ifdef AT_TEST
     {
@@ -672,6 +680,44 @@ static void service_parameter_handle_sensor_query(
     (void)service_uart_send_text(g_parameter_response);
 }
 
+/**
+ * @brief Return the active Roll, Pitch, Yaw and Depth PID targets.
+ * @param[in] p_message Complete AT command message.
+ * @return None.
+ */
+static void service_parameter_handle_pid_target_query(
+    const service_uart_at_message_t * const p_message)
+{
+    service_control_target_snapshot_t target = {0};
+    int text_length = 0;
+
+    (void)p_message;
+    if (!service_control_target_snapshot_get(&target))
+    {
+        (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+        return;
+    }
+
+    text_length = snprintf(
+        g_parameter_response,
+        sizeof(g_parameter_response),
+        "+PIDTARGET:VALID=0x%02X,ROLL_DEG=%.7g,PITCH_DEG=%.7g,"
+        "YAW_DEG=%.7g,DEPTH_M=%.7g\r\nOK\r\n",
+        (unsigned int)target.valid_flags,
+        (double)target.roll_deg,
+        (double)target.pitch_deg,
+        (double)target.yaw_deg,
+        (double)target.depth_m);
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_parameter_response) <= text_length))
+    {
+        (void)service_uart_send_text(SERVICE_PARAMETER_ERROR_BUSY);
+        return;
+    }
+
+    (void)service_uart_send_text(g_parameter_response);
+}
+
 #ifdef AT_TEST
 /**
  * @brief Return control-path and I2C diagnostic snapshots.
@@ -753,22 +799,30 @@ static void service_parameter_handle_test_query(
         g_test_response,
         sizeof(g_test_response),
         "+TESTI2C:BITS=0x%02lX,LAST_BITS=0x%02lX,ERR=%lu,"
-        "OP=%lu,HAL=%lu,AGE=%lu,DONE=%lu,FAIL=%lu,RECOVER=%lu,"
+        "OP=%lu,HAL=%lu,HAL_ERR=0x%08lX,STATE=0x%08lX,"
+        "SR1=0x%04lX,SR2=0x%04lX,DUR=%lu,MUTEX=%lu,AGE=%lu,"
+        "DONE=%lu,FAIL=%lu,RECOVER=%lu,"
         "RECOVER_FAIL=%lu,PULSES=%lu,SCL=%lu,SDA=%lu,BUSY=%lu\r\n",
         (unsigned long)g_i2c_debug_bits,
         (unsigned long)g_i2c_debug_failure_bits,
         (unsigned long)g_i2c_debug_error,
         (unsigned long)g_i2c_debug_failure_operation,
         (unsigned long)g_i2c_debug_hal_status,
+        (unsigned long)g_i2c_debug_failure_hal_error,
+        (unsigned long)g_i2c_debug_failure_hal_state,
+        (unsigned long)g_i2c_debug_failure_sr1,
+        (unsigned long)g_i2c_debug_failure_sr2,
+        (unsigned long)g_i2c_debug_failure_duration_ms,
+        (unsigned long)g_i2c_debug_failure_mutex_wait_ms,
         (unsigned long)i2c_age_ms,
         (unsigned long)g_i2c_debug_complete_count,
         (unsigned long)g_i2c_debug_failure_count,
         (unsigned long)g_i2c_debug_recovery_count,
         (unsigned long)g_i2c_debug_recovery_failure_count,
         (unsigned long)g_i2c_debug_recovery_clock_pulses,
-        (unsigned long)g_i2c_debug_recovery_scl,
-        (unsigned long)g_i2c_debug_recovery_sda,
-        (unsigned long)g_i2c_debug_recovery_busy);
+        (unsigned long)g_i2c_debug_failure_scl,
+        (unsigned long)g_i2c_debug_failure_sda,
+        (unsigned long)g_i2c_debug_failure_busy);
     service_test_handler_debug_mark(
         TEST_HANDLER_BIT_I2C_FORMATTED,
         osThreadGetStackSpace(osThreadGetId()));
@@ -1087,6 +1141,7 @@ static void service_parameter_handle_help_query(
     (void)service_uart_send_text(
         "+HELP:\r\nAT,\r\nAT+MOTOR=<ID>,<SPEED>[,...],\r\nAT+MOTOR?,"
         "\r\nAT+MSTOP,\r\nAT+SENSOR?,"
+        "\r\nAT+PIDTARGET?,"
         "\r\nAT+PIDSET=<LOOP>,<FIELD>,<VALUE>,"
         "\r\nAT+PIDGET=<LOOP>,<FIELD>,"
         "\r\nAT+PIDGET=<LOOP>,\r\nAT+PIDGET?,"

@@ -52,29 +52,29 @@ int main(void)
         &driver, &fake_handle, 1U, &interface));
     assert(MOTOR_OK == motor_driver_init(&driver));
 
-    test_set_speed(&driver, 45, 1500U);
+    test_set_speed(&driver, 55, 1500U);
     assert(0 == driver.output_direction);
-    test_set_speed(&driver, 46, 1532U);
+    test_set_speed(&driver, 56, 1532U);
     assert(1 == driver.output_direction);
-    test_set_speed(&driver, 25, 1532U);
+    test_set_speed(&driver, 20, 1532U);
     assert(1 == driver.output_direction);
-    test_set_speed(&driver, 24, 1500U);
+    test_set_speed(&driver, 19, 1500U);
     assert(0 == driver.output_direction);
 
-    test_set_speed(&driver, -45, 1500U);
+    test_set_speed(&driver, -55, 1500U);
     assert(0 == driver.output_direction);
-    test_set_speed(&driver, -46, 1468U);
+    test_set_speed(&driver, -56, 1468U);
     assert(-1 == driver.output_direction);
-    test_set_speed(&driver, -25, 1468U);
+    test_set_speed(&driver, -20, 1468U);
     assert(-1 == driver.output_direction);
-    test_set_speed(&driver, -24, 1500U);
+    test_set_speed(&driver, -19, 1500U);
     assert(0 == driver.output_direction);
 
-    test_set_speed(&driver, 46, 1532U);
-    test_set_speed(&driver, -45, 1500U);
+    test_set_speed(&driver, 56, 1532U);
+    test_set_speed(&driver, -55, 1500U);
     assert(0 == driver.output_direction);
-    test_set_speed(&driver, -46, 1468U);
-    test_set_speed(&driver, 46, 1532U);
+    test_set_speed(&driver, -56, 1468U);
+    test_set_speed(&driver, 56, 1532U);
     assert(1 == driver.output_direction);
 
     test_set_speed(&driver, -500, 1250U);

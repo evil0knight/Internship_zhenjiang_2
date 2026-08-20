@@ -244,6 +244,9 @@ typedef struct
     float yaw_rate_target_dps;    // 上次偏航目标角速度
     uint32_t yaw_brake_count;     // 偏航停止稳定计数
     uint32_t previous_execute_ms; // 上次执行时间，ms
+    uint8_t yaw_stage;            // 当前偏航启用电机数量，0~4
+    uint8_t yaw_episode_start_motor; // 本轮偏航起始电机，0~3
+    uint8_t yaw_next_start_motor; // 下一轮偏航起始电机，0~3
     bool yaw_braking;             // 偏航制动状态
 } pid_auv_control_history_t; // 整个 AUV 控制系统的历史状态
 

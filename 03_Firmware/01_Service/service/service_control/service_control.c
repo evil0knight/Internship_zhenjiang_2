@@ -182,6 +182,52 @@ pid_auv_control_status_t service_control_pid_config_set(
     return status;
 }
 
+/**
+ * @brief Read the top-level targets currently used by the PID controller.
+ * @param[out] p_snapshot Target values and Depth/Yaw validity flags.
+ * @return true when an initialized control instance was available.
+ */
+bool service_control_target_snapshot_get(
+    service_control_target_snapshot_t * const p_snapshot)
+{
+    int32_t lock_state = 0;
+
+    if (NULL == p_snapshot)
+    {
+        return false;
+    }
+
+    lock_state = osKernelLock();
+    if (0 > lock_state)
+    {
+        return false;
+    }
+
+    (void)memset(p_snapshot, 0, sizeof(*p_snapshot));
+    if ((NULL == g_p_control_instance) ||
+        !g_p_control_instance->initialized)
+    {
+        (void)osKernelRestoreLock(lock_state);
+        return false;
+    }
+
+    p_snapshot->roll_deg = g_p_control_instance->target.roll_deg;
+    p_snapshot->pitch_deg = g_p_control_instance->target.pitch_deg;
+    p_snapshot->yaw_deg = g_p_control_instance->target.yaw_deg;
+    p_snapshot->depth_m = g_p_control_instance->target.depth_m;
+    if (g_p_control_instance->target.depth_valid)
+    {
+        p_snapshot->valid_flags |= SERVICE_CONTROL_TARGET_DEPTH_VALID;
+    }
+    if (g_p_control_instance->target.yaw_valid)
+    {
+        p_snapshot->valid_flags |= SERVICE_CONTROL_TARGET_YAW_VALID;
+    }
+
+    (void)osKernelRestoreLock(lock_state);
+    return true;
+}
+
 void service_control_motor_test_set_active(const bool active)
 {
     g_motor_test_active = active;

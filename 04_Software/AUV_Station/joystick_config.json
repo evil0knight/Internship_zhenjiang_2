@@ -1,0 +1,27 @@
+{
+  "axes": {
+    "lx": {
+      "id": 0,
+      "inverted": false
+    },
+    "ly": {
+      "id": 1,
+      "inverted": true
+    },
+    "rx": {
+      "id": 2,
+      "inverted": false
+    },
+    "ry": {
+      "id": 3,
+      "inverted": true
+    }
+  },
+  "buttons": {
+    "start": 7,
+    "back": 6,
+    "lb": 4,
+    "rb": 5
+  },
+  "deadzone": 0.08
+}

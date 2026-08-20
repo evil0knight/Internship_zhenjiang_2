@@ -27,6 +27,22 @@ typedef enum
     TEMP_DEPT_HANDLER_RESERVED = 0x7FFFFFFF
 } temp_dept_status_t;
 
+typedef enum
+{
+    TEMP_DEPTH_THREAD_BIT_CYCLE_ENTERED = (1UL << 0),
+    TEMP_DEPTH_THREAD_BIT_SAMPLE_RETURNED = (1UL << 1),
+    TEMP_DEPTH_THREAD_BIT_CALLBACK_RETURNED = (1UL << 2),
+    TEMP_DEPTH_THREAD_BIT_DELAY_ENTERED = (1UL << 3),
+    TEMP_DEPTH_THREAD_BIT_DELAY_RETURNED = (1UL << 4),
+    TEMP_DEPTH_THREAD_BIT_CYCLE_COMPLETE = (1UL << 5),
+    TEMP_DEPTH_THREAD_BIT_PERIOD_OVERRUN = (1UL << 6),
+    TEMP_DEPTH_THREAD_BIT_INIT_ENTERED = (1UL << 7),
+    TEMP_DEPTH_THREAD_BIT_INIT_RETURNED = (1UL << 8)
+} temp_depth_thread_diagnostic_bit_t;
+
+extern volatile uint32_t g_temp_depth_thread_debug_bits;
+extern volatile uint32_t g_temp_depth_thread_debug_loop_count;
+
 typedef void (*temp_dept_data_callback_t)(
     temp_dept_status_t status,
     int32_t temperature,

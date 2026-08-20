@@ -95,6 +95,15 @@ class SensorSnapshot:
 
 
 @dataclass(frozen=True)
+class PidTargetSnapshot:
+    valid_flags: int
+    roll_deg: float
+    pitch_deg: float
+    yaw_deg: float
+    depth_m: float
+
+
+@dataclass(frozen=True)
 class TestControlSnapshot:
     bits: int
     error: int
@@ -121,6 +130,12 @@ class TestI2cSnapshot:
     error: int
     operation: int
     hal_status: int
+    hal_error: int
+    hal_state: int
+    sr1: int
+    sr2: int
+    failure_duration_ms: int
+    mutex_wait_ms: int
     progress_age_ms: int
     complete_count: int
     failure_count: int
@@ -164,6 +179,12 @@ class ParameterDebugSnapshot:
     stack_free_bytes: int
     queue_count: int
     queue_space: int
+    parse_loop_count: int
+    control_loop_count: int
+    temp_depth_bits: int
+    temp_depth_loop_count: int
+    imu_bits: int
+    imu_loop_count: int
 
 
 @dataclass(frozen=True)
@@ -358,6 +379,36 @@ def parse_sensor_line(text: str) -> SensorSnapshot:
     return SensorSnapshot(*values)
 
 
+def build_pid_target_query_command() -> bytes:
+    return b"AT+PIDTARGET?\r\n"
+
+
+def parse_pid_target_line(text: str) -> PidTargetSnapshot:
+    prefix = "+PIDTARGET:"
+    if not text.startswith(prefix):
+        raise ValueError("not a PID target response")
+    expected_names = (
+        "VALID", "ROLL_DEG", "PITCH_DEG", "YAW_DEG", "DEPTH_M")
+    parts = text[len(prefix):].split(",")
+    if len(parts) != len(expected_names):
+        raise ValueError("invalid PID target response")
+
+    parsed: list[str] = []
+    for part, expected_name in zip(parts, expected_names):
+        name, separator, value_text = part.partition("=")
+        if separator != "=" or name != expected_name or not value_text:
+            raise ValueError("invalid PID target response field")
+        parsed.append(value_text)
+    try:
+        valid_flags = int(parsed[0], 0)
+        values = tuple(float(value) for value in parsed[1:])
+    except ValueError as exc:
+        raise ValueError("invalid PID target response value") from exc
+    if not 0 <= valid_flags <= 0x03:
+        raise ValueError("invalid PID target validity flags")
+    return PidTargetSnapshot(valid_flags, *values)
+
+
 def build_test_query_command() -> bytes:
     return b"AT+TEST?\r\n"
 
@@ -428,8 +479,9 @@ def parse_test_control_line(text: str) -> TestControlSnapshot:
 
 def parse_test_i2c_line(text: str) -> TestI2cSnapshot:
     names = (
-        "BITS", "LAST_BITS", "ERR", "OP", "HAL", "AGE", "DONE", "FAIL",
-        "RECOVER", "RECOVER_FAIL", "PULSES", "SCL", "SDA", "BUSY",
+        "BITS", "LAST_BITS", "ERR", "OP", "HAL", "HAL_ERR", "STATE",
+        "SR1", "SR2", "DUR", "MUTEX", "AGE", "DONE", "FAIL", "RECOVER",
+        "RECOVER_FAIL", "PULSES", "SCL", "SDA", "BUSY",
     )
     fields = _parse_test_fields(text, "+TESTI2C:", names)
     values = {name: _parse_test_integer(fields[name]) for name in names}
@@ -439,6 +491,12 @@ def parse_test_i2c_line(text: str) -> TestI2cSnapshot:
         error=values["ERR"],
         operation=values["OP"],
         hal_status=values["HAL"],
+        hal_error=values["HAL_ERR"],
+        hal_state=values["STATE"],
+        sr1=values["SR1"],
+        sr2=values["SR2"],
+        failure_duration_ms=values["DUR"],
+        mutex_wait_ms=values["MUTEX"],
         progress_age_ms=values["AGE"],
         complete_count=values["DONE"],
         failure_count=values["FAIL"],
@@ -491,7 +549,10 @@ def parse_test_stage_line(text: str) -> TestStageSnapshot:
 
 
 def parse_parameter_debug_line(text: str) -> ParameterDebugSnapshot:
-    names = ("BITS", "LOOPS", "STATE", "STACK", "QCOUNT", "QSPACE")
+    names = (
+        "BITS", "LOOPS", "STATE", "STACK", "QCOUNT", "QSPACE",
+        "PARSE", "CTRL", "TEMP", "TLOOPS", "IMU", "ILOOPS",
+    )
     fields = _parse_test_fields(text, "+PARAMDBG:", names)
     values = {name: _parse_test_integer(fields[name]) for name in names}
     if any(not 0 <= value <= 0xFFFFFFFF for value in values.values()):
@@ -503,6 +564,12 @@ def parse_parameter_debug_line(text: str) -> ParameterDebugSnapshot:
         stack_free_bytes=values["STACK"],
         queue_count=values["QCOUNT"],
         queue_space=values["QSPACE"],
+        parse_loop_count=values["PARSE"],
+        control_loop_count=values["CTRL"],
+        temp_depth_bits=values["TEMP"],
+        temp_depth_loop_count=values["TLOOPS"],
+        imu_bits=values["IMU"],
+        imu_loop_count=values["ILOOPS"],
     )
 
 

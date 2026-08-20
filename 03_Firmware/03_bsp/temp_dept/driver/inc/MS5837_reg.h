@@ -38,7 +38,7 @@
 
 #define MS5837_RESET_DELAY_MS              20U
 #define MS5837_CONVERSION_DELAY_MS         20U
-#define MS5837_IIC_TIMEOUT_MS              100U
+#define MS5837_IIC_TIMEOUT_MS              10U
 
 #define MS5837_DEFAULT_PRESSURE_PA         101325L
 #define MS5837_DEFAULT_DENSITY_KG_M3       1000UL

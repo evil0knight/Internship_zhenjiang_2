@@ -33,6 +33,7 @@
 //******************************** Defines **********************************//
 
 #define CORE_I2C_ABORT_TIMEOUT_MS          5U
+#define CORE_I2C_IRQ_PRIORITY              5U
 
 typedef enum
 {
@@ -86,6 +87,17 @@ volatile uint32_t g_i2c_debug_recovery_clock_pulses = 0U;
 volatile uint32_t g_i2c_debug_recovery_scl = 1U;
 volatile uint32_t g_i2c_debug_recovery_sda = 1U;
 volatile uint32_t g_i2c_debug_recovery_busy = 0U;
+volatile uint32_t g_i2c_debug_failure_hal_error = HAL_I2C_ERROR_NONE;
+volatile uint32_t g_i2c_debug_failure_hal_state = HAL_I2C_STATE_RESET;
+volatile uint32_t g_i2c_debug_failure_sr1 = 0U;
+volatile uint32_t g_i2c_debug_failure_sr2 = 0U;
+volatile uint32_t g_i2c_debug_failure_duration_ms = 0U;
+volatile uint32_t g_i2c_debug_failure_mutex_wait_ms = 0U;
+volatile uint32_t g_i2c_debug_failure_scl = 1U;
+volatile uint32_t g_i2c_debug_failure_sda = 1U;
+volatile uint32_t g_i2c_debug_failure_busy = 0U;
+static uint32_t g_i2c_debug_start_ms = 0U;
+static uint32_t g_i2c_debug_mutex_wait_ms = 0U;
 #endif
 
 //******************************** Variables ********************************//
@@ -95,19 +107,29 @@ volatile uint32_t g_i2c_debug_recovery_busy = 0U;
 #ifdef I2C_DIAGNOSTIC_TEST
 static void core_i2c_debug_mark(const uint32_t bits)
 {
+    uint32_t now_ms = osKernelGetTickCount();
+
     taskENTER_CRITICAL();
     g_i2c_debug_bits |= bits;
-    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    if (0U != (bits & CORE_I2C_DEBUG_BIT_MUTEX_ACQUIRED))
+    {
+        g_i2c_debug_mutex_wait_ms = now_ms - g_i2c_debug_start_ms;
+    }
+    g_i2c_debug_progress_ms = now_ms;
     taskEXIT_CRITICAL();
 }
 
 static void core_i2c_debug_begin(
-    const core_i2c_debug_operation_t operation)
+    const core_i2c_debug_operation_t operation,
+    const uint32_t request_start_ms)
 {
+    uint32_t now_ms = osKernelGetTickCount();
+
     taskENTER_CRITICAL();
     g_i2c_debug_operation = (uint32_t)operation;
     g_i2c_debug_bits = CORE_I2C_DEBUG_BIT_REQUEST;
-    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    g_i2c_debug_start_ms = request_start_ms;
+    g_i2c_debug_progress_ms = now_ms;
     taskEXIT_CRITICAL();
 }
 
@@ -115,13 +137,36 @@ static void core_i2c_debug_fail(
     const core_i2c_debug_error_t error,
     const uint32_t hal_status)
 {
+    I2C_HandleTypeDef *p_i2c_handle =
+        g_i2c_port[CORE_I2C_BUS_1].p_i2c_handle;
+    uint32_t now_ms = osKernelGetTickCount();
+
     taskENTER_CRITICAL();
     g_i2c_debug_failure_operation = g_i2c_debug_operation;
     g_i2c_debug_failure_bits = g_i2c_debug_bits;
     g_i2c_debug_error = (uint32_t)error;
     g_i2c_debug_hal_status = hal_status;
+    g_i2c_debug_failure_duration_ms = now_ms - g_i2c_debug_start_ms;
+    g_i2c_debug_failure_mutex_wait_ms =
+        (CORE_I2C_DEBUG_ERROR_MUTEX_ACQUIRE == error)
+        ? g_i2c_debug_failure_duration_ms
+        : g_i2c_debug_mutex_wait_ms;
+    if (NULL != p_i2c_handle)
+    {
+        g_i2c_debug_failure_hal_error = HAL_I2C_GetError(p_i2c_handle);
+        g_i2c_debug_failure_hal_state =
+            (uint32_t)HAL_I2C_GetState(p_i2c_handle);
+        g_i2c_debug_failure_sr1 = p_i2c_handle->Instance->SR1;
+        g_i2c_debug_failure_sr2 = p_i2c_handle->Instance->SR2;
+        g_i2c_debug_failure_busy =
+            (0U != (g_i2c_debug_failure_sr2 & I2C_SR2_BUSY)) ? 1U : 0U;
+    }
+    g_i2c_debug_failure_scl =
+        (GPIO_PIN_SET == HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6)) ? 1U : 0U;
+    g_i2c_debug_failure_sda =
+        (GPIO_PIN_SET == HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7)) ? 1U : 0U;
     g_i2c_debug_failure_count++;
-    g_i2c_debug_progress_ms = osKernelGetTickCount();
+    g_i2c_debug_progress_ms = now_ms;
     taskEXIT_CRITICAL();
 }
 
@@ -131,8 +176,6 @@ static void core_i2c_debug_complete(void)
     g_i2c_debug_complete_count++;
     g_i2c_debug_bits = 0U;
     g_i2c_debug_error = CORE_I2C_DEBUG_ERROR_NONE;
-    g_i2c_debug_failure_operation = CORE_I2C_DEBUG_OPERATION_NONE;
-    g_i2c_debug_hal_status = UINT32_MAX;
     g_i2c_debug_progress_ms = osKernelGetTickCount();
     taskEXIT_CRITICAL();
 }
@@ -374,6 +417,12 @@ static bool core_i2c_recovery_required(
     const core_i2c_port_t * const p_port,
     const HAL_StatusTypeDef hal_status)
 {
+    uint32_t hal_error = HAL_I2C_ERROR_NONE;
+    HAL_I2C_StateTypeDef hal_state = HAL_I2C_STATE_RESET;
+    uint32_t sr2 = 0U;
+    bool scl_high = false;
+    bool sda_high = false;
+
     if ((HAL_OK == hal_status) ||
         (NULL == p_port) ||
         (NULL == p_port->p_i2c_handle))
@@ -381,8 +430,36 @@ static bool core_i2c_recovery_required(
         return false;
     }
 
+    hal_error = HAL_I2C_GetError(p_port->p_i2c_handle);
+    hal_state = HAL_I2C_GetState(p_port->p_i2c_handle);
+    sr2 = p_port->p_i2c_handle->Instance->SR2;
+    scl_high = (GPIO_PIN_SET ==
+        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6));
+    sda_high = (GPIO_PIN_SET ==
+        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7));
+
+    /* A lone address/data NACK does not prove that the bus is stuck. The
+     * following transaction will return HAL_BUSY and recover the peripheral
+     * if BUSY really persists. This avoids reinitializing I2C1 for every
+     * transient MS5837 NACK while preserving recovery for electrical faults. */
+    if ((HAL_ERROR == hal_status) &&
+        (HAL_I2C_ERROR_AF == hal_error) &&
+        (HAL_I2C_STATE_READY == hal_state) &&
+        scl_high && sda_high)
+    {
+        return false;
+    }
+
     return (HAL_BUSY == hal_status) ||
-        (HAL_I2C_STATE_READY != HAL_I2C_GetState(p_port->p_i2c_handle));
+        (HAL_I2C_STATE_READY != hal_state) ||
+        (0U != (sr2 & I2C_SR2_BUSY)) ||
+        !scl_high || !sda_high ||
+        (0U != (hal_error & (HAL_I2C_ERROR_BERR |
+                            HAL_I2C_ERROR_ARLO |
+                            HAL_I2C_ERROR_OVR |
+                            HAL_I2C_ERROR_DMA |
+                            HAL_I2C_ERROR_TIMEOUT |
+                            HAL_I2C_WRONG_START)));
 }
 
 /**
@@ -484,6 +561,13 @@ core_i2c_status_t core_i2c_init(const core_i2c_bus_t bus)
         return CORE_I2C_ERROR_PARAMETERS;
     }
 
+    HAL_NVIC_SetPriority(
+        I2C1_EV_IRQn, CORE_I2C_IRQ_PRIORITY, 0U);
+    HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_SetPriority(
+        I2C1_ER_IRQn, CORE_I2C_IRQ_PRIORITY, 0U);
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+
     return CORE_I2C_OK;
 }
 
@@ -515,6 +599,9 @@ core_i2c_status_t core_i2c_write(
 {
     HAL_StatusTypeDef hal_status = HAL_ERROR;
     core_i2c_status_t status = CORE_I2C_OK;
+#ifdef I2C_DIAGNOSTIC_TEST
+    uint32_t request_start_ms = 0U;
+#endif
 
     if ((CORE_I2C_BUS_MAX <= bus) ||
         (NULL == g_i2c_port[bus].p_i2c_handle) ||
@@ -525,9 +612,13 @@ core_i2c_status_t core_i2c_write(
     }
 
 #ifdef I2C_DIAGNOSTIC_TEST
-    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_WRITE);
+    request_start_ms = osKernelGetTickCount();
 #endif
     status = core_i2c_take_mutex(bus, timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(
+        CORE_I2C_DEBUG_OPERATION_WRITE, request_start_ms);
+#endif
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
@@ -608,6 +699,9 @@ core_i2c_status_t core_i2c_read(
 {
     HAL_StatusTypeDef hal_status = HAL_ERROR;
     core_i2c_status_t status = CORE_I2C_OK;
+#ifdef I2C_DIAGNOSTIC_TEST
+    uint32_t request_start_ms = 0U;
+#endif
 
     if ((CORE_I2C_BUS_MAX <= bus) ||
         (NULL == g_i2c_port[bus].p_i2c_handle) ||
@@ -618,9 +712,13 @@ core_i2c_status_t core_i2c_read(
     }
 
 #ifdef I2C_DIAGNOSTIC_TEST
-    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_READ);
+    request_start_ms = osKernelGetTickCount();
 #endif
     status = core_i2c_take_mutex(bus, timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(
+        CORE_I2C_DEBUG_OPERATION_READ, request_start_ms);
+#endif
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
@@ -708,6 +806,9 @@ core_i2c_status_t core_i2c_mem_write(
 {
     HAL_StatusTypeDef hal_status = HAL_ERROR;
     core_i2c_status_t status = CORE_I2C_OK;
+#ifdef I2C_DIAGNOSTIC_TEST
+    uint32_t request_start_ms = 0U;
+#endif
 
     if ((CORE_I2C_BUS_MAX <= bus) ||
         (NULL == g_i2c_port[bus].p_i2c_handle) ||
@@ -720,9 +821,13 @@ core_i2c_status_t core_i2c_mem_write(
     }
 
 #ifdef I2C_DIAGNOSTIC_TEST
-    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_MEM_WRITE);
+    request_start_ms = osKernelGetTickCount();
 #endif
     status = core_i2c_take_mutex(bus, timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(
+        CORE_I2C_DEBUG_OPERATION_MEM_WRITE, request_start_ms);
+#endif
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
@@ -819,6 +924,9 @@ core_i2c_status_t core_i2c_mem_read_dma(
     osSemaphoreId_t semaphore_handle = NULL;
     core_i2c_status_t status = CORE_I2C_OK;
     HAL_StatusTypeDef hal_status = HAL_ERROR;
+#ifdef I2C_DIAGNOSTIC_TEST
+    uint32_t request_start_ms = 0U;
+#endif
 
     if ((CORE_I2C_BUS_MAX <= bus) ||
         (NULL == p_data) ||
@@ -837,9 +945,13 @@ core_i2c_status_t core_i2c_mem_read_dma(
     }
 
 #ifdef I2C_DIAGNOSTIC_TEST
-    core_i2c_debug_begin(CORE_I2C_DEBUG_OPERATION_MEM_READ_DMA);
+    request_start_ms = osKernelGetTickCount();
 #endif
     status = core_i2c_take_mutex(bus, timeout_ms);
+#ifdef I2C_DIAGNOSTIC_TEST
+    core_i2c_debug_begin(
+        CORE_I2C_DEBUG_OPERATION_MEM_READ_DMA, request_start_ms);
+#endif
     if (CORE_I2C_OK != status)
     {
 #ifdef I2C_DIAGNOSTIC_TEST
@@ -896,12 +1008,12 @@ core_i2c_status_t core_i2c_mem_read_dma(
         semaphore_handle,
         core_i2c_timeout_to_ticks(timeout_ms)))
     {
-        status = core_i2c_recover_dma_timeout(p_port);
 #ifdef I2C_DIAGNOSTIC_TEST
         core_i2c_debug_fail(
             CORE_I2C_DEBUG_ERROR_DMA_WAIT,
             (uint32_t)hal_status);
 #endif
+        status = core_i2c_recover_dma_timeout(p_port);
     }
     else
     {
@@ -1027,6 +1139,22 @@ void HAL_I2C_AbortCpltCallback(I2C_HandleTypeDef *p_i2c_handle)
             break;
         }
     }
+}
+
+/**
+ * @brief Dispatches I2C1 event interrupts to the STM32 HAL.
+ */
+void I2C1_EV_IRQHandler(void)
+{
+    HAL_I2C_EV_IRQHandler(&hi2c1);
+}
+
+/**
+ * @brief Dispatches I2C1 error interrupts to the STM32 HAL.
+ */
+void I2C1_ER_IRQHandler(void)
+{
+    HAL_I2C_ER_IRQHandler(&hi2c1);
 }
 
 //******************************** Functions ********************************//

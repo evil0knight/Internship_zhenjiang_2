@@ -31,6 +31,9 @@ static float pid_auv_control_slew(
     float previous,
     float rate_limit,
     float dt_s);
+static void pid_auv_control_update_yaw_staging(
+    pid_auv_control_t *p_instance,
+    float yaw_output);
 static bool pid_auv_control_float_is_valid(float value);
 static bool pid_auv_control_feedback_is_valid(
     const pid_auv_control_feedback_t *p_feedback);
@@ -67,6 +70,10 @@ static void pid_auv_control_init_pid_group(
     pid_auv_control_pid_group_t *p_group);
 static void pid_auv_control_reset_pid_group(
     pid_auv_control_pid_group_t *p_group);
+static void pid_auv_control_reset_preserve_target(
+    pid_auv_control_t *p_instance);
+static void pid_auv_control_stop_preserve_target(
+    pid_auv_control_t *p_instance);
 static pid_auv_control_status_t pid_auv_control_write_motors(
     pid_auv_control_t *p_instance,
     const int16_t *p_output);
@@ -163,6 +170,56 @@ static float pid_auv_control_slew(
         return previous - maximum_change;
     }
     return target;
+}
+
+/**
+ * @brief 按偏航 PID 输出分级启用水平推进器，并在每轮启动时轮换首电机
+ */
+static void pid_auv_control_update_yaw_staging(
+    pid_auv_control_t * const p_instance,
+    const float yaw_output)
+{
+    const float magnitude = pid_auv_control_abs(yaw_output);
+    uint8_t stage = p_instance->history.yaw_stage;
+    uint8_t motor_offset = 0U;
+
+    while ((stage < THRUSTER_MIXER_HORIZONTAL_COUNT) &&
+           (magnitude >=
+            (((stage + 1U) == THRUSTER_MIXER_HORIZONTAL_COUNT) ?
+             PID_AUV_CONTROL_YAW_MINIMUM_OUTPUT :
+             (PID_AUV_CONTROL_YAW_STAGE_STEP * (float)(stage + 1U)))))
+    {
+        stage++;
+    }
+    while ((stage > 0U) &&
+           (magnitude <
+            (((stage == THRUSTER_MIXER_HORIZONTAL_COUNT) ?
+              PID_AUV_CONTROL_YAW_MINIMUM_OUTPUT :
+              (PID_AUV_CONTROL_YAW_STAGE_STEP * (float)stage)) -
+             PID_AUV_CONTROL_YAW_STAGE_HYSTERESIS)))
+    {
+        stage--;
+    }
+
+    if ((0U == p_instance->history.yaw_stage) && (0U != stage))
+    {
+        p_instance->history.yaw_episode_start_motor =
+            p_instance->history.yaw_next_start_motor;
+        p_instance->history.yaw_next_start_motor =
+            (uint8_t)((p_instance->history.yaw_next_start_motor + 1U) %
+                      THRUSTER_MIXER_HORIZONTAL_COUNT);
+    }
+    p_instance->history.yaw_stage = stage;
+    p_instance->calculation.mixer.yaw_motor_mask_valid = true;
+    p_instance->calculation.mixer.yaw_motor_mask = 0U;
+    for (motor_offset = 0U; motor_offset < stage; motor_offset++)
+    {
+        const uint8_t motor = (uint8_t)(
+            (p_instance->history.yaw_episode_start_motor + motor_offset) %
+            THRUSTER_MIXER_HORIZONTAL_COUNT);
+        p_instance->calculation.mixer.yaw_motor_mask |=
+            (uint8_t)(1U << motor);
+    }
 }
 
 /**
@@ -723,11 +780,14 @@ pid_auv_control_status_t pid_auv_control_init(
  */
 void pid_auv_control_reset(pid_auv_control_t * const p_instance)
 {
+    uint8_t next_yaw_start_motor = 0U;
+
     if ((NULL == p_instance) || !p_instance->initialized)
     {
         return;
     }
 
+    next_yaw_start_motor = p_instance->history.yaw_next_start_motor;
     pid_auv_control_reset_pid_group(&p_instance->pid);
     depth_estimator_reset(&p_instance->estimator);
     (void)memset(&p_instance->target, 0, sizeof(p_instance->target));
@@ -736,7 +796,53 @@ void pid_auv_control_reset(pid_auv_control_t * const p_instance)
         0,
         sizeof(p_instance->calculation));
     (void)memset(&p_instance->history, 0, sizeof(p_instance->history));
+    p_instance->history.yaw_next_start_motor =
+        (uint8_t)(next_yaw_start_motor % THRUSTER_MIXER_HORIZONTAL_COUNT);
     p_instance->armed = false;
+}
+
+/**
+ * @brief Reset runtime feedback state without losing a latched target.
+ *        传感器暂时失效时复位运行状态，但保留已经锁存的控制目标。
+ */
+static void pid_auv_control_reset_preserve_target(
+    pid_auv_control_t * const p_instance)
+{
+    pid_auv_control_target_t target = {0};
+    pid_auv_control_history_t history = {0};
+    bool armed = false;
+
+    if ((NULL == p_instance) || !p_instance->initialized)
+    {
+        return;
+    }
+
+    target = p_instance->target;
+    history = p_instance->history;
+    armed = p_instance->armed;
+    pid_auv_control_reset(p_instance);
+    p_instance->target = target;
+    p_instance->history.yaw_episode_start_motor =
+        history.yaw_episode_start_motor;
+    p_instance->history.yaw_next_start_motor =
+        history.yaw_next_start_motor;
+    p_instance->armed = armed;
+}
+
+static void pid_auv_control_stop_preserve_target(
+    pid_auv_control_t * const p_instance)
+{
+    if ((NULL == p_instance) || !p_instance->initialized)
+    {
+        return;
+    }
+    if (p_instance->registered &&
+        (NULL != p_instance->interface.pf_motor_stop_all))
+    {
+        p_instance->interface.pf_motor_stop_all(
+            p_instance->interface.p_context);
+    }
+    pid_auv_control_reset_preserve_target(p_instance);
 }
 
 /**
@@ -810,7 +916,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
     // pid_auv_control_feedback_is_valid: 校验IMU和深度数据有效性
     if (!pid_auv_control_feedback_is_valid(p_feedback))
     {
-        pid_auv_control_reset(p_instance); // 复位9环PID、深度估算器、控制目标
+        pid_auv_control_reset_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_FEEDBACK;
     }
 
@@ -838,7 +944,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
                 &p_instance->config.estimator,
                 dt_s))
         {
-            pid_auv_control_reset(p_instance);
+            pid_auv_control_reset_preserve_target(p_instance);
             return PID_AUV_CONTROL_ERROR_FEEDBACK;
         }
         estimated_depth_m = p_instance->estimator.depth_m;
@@ -870,12 +976,8 @@ pid_auv_control_status_t pid_auv_control_calculate(
         p_instance->config.stick_deadband);
     gear_scale = p_instance->config.gear_scale[p_command->gear];
 
-    p_instance->target.roll_deg =
-        PID_AUV_CONTROL_LEVEL_ROLL_DEG +
-        (float)p_command->roll_setpoint * PID_AUV_CONTROL_ANGLE_SCALE;
-    p_instance->target.pitch_deg =
-        PID_AUV_CONTROL_LEVEL_PITCH_DEG +
-        (float)p_command->pitch_setpoint * PID_AUV_CONTROL_ANGLE_SCALE;
+    p_instance->target.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG;
+    p_instance->target.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG;
 
     if (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_DEPTH_TARGET))
     {
@@ -991,6 +1093,13 @@ pid_auv_control_status_t pid_auv_control_calculate(
     }
     else
     {
+        if (!p_instance->armed && !p_instance->target.yaw_valid)
+        {
+            // 每次有效解锁沿锁存当时航向；反馈恢复时保留原锁存值
+            p_instance->target.yaw_deg = p_feedback->yaw_deg;
+            p_instance->target.yaw_valid = true;
+            pid_controller_reset(&p_instance->pid.yaw_angle);
+        }
         if (0.0F != p_instance->history.previous_lx)
         {
             // 摇杆刚松开，先进入角速度制动，不立即锁定航向
@@ -1121,6 +1230,9 @@ pid_auv_control_status_t pid_auv_control_calculate(
         p_feedback->gyro_z_dps,
         p_instance->calculation.target_body_r_dps,
         dt_s);
+    pid_auv_control_update_yaw_staging(
+        p_instance,
+        p_instance->calculation.mixer.yaw);
 
     // 水平控制量直接跟随摇杆目标，松杆进入死区时当周期归零
     p_instance->history.surge_output =
@@ -1343,7 +1455,7 @@ pid_auv_control_status_t pid_auv_control_execute(
             &p_instance->config,
             now_ms))
     {
-        pid_auv_control_stop(p_instance); // 反馈异常，全停推进器
+        pid_auv_control_stop_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_FEEDBACK;
     }
 
@@ -1369,7 +1481,14 @@ pid_auv_control_status_t pid_auv_control_execute(
         motor_output);
     if (PID_AUV_CONTROL_OK != status)
     {
-        pid_auv_control_stop(p_instance); // 计算异常，全停推进器
+        if (PID_AUV_CONTROL_ERROR_FEEDBACK == status)
+        {
+            pid_auv_control_stop_preserve_target(p_instance);
+        }
+        else
+        {
+            pid_auv_control_stop(p_instance); // 其他计算异常，完整复位
+        }
         return status;
     }
     // pid_auv_control_write_motors: 遍历8个推进器通过回调写入硬件

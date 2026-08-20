@@ -95,6 +95,15 @@ extern volatile uint32_t g_i2c_debug_recovery_clock_pulses;
 extern volatile uint32_t g_i2c_debug_recovery_scl;
 extern volatile uint32_t g_i2c_debug_recovery_sda;
 extern volatile uint32_t g_i2c_debug_recovery_busy;
+extern volatile uint32_t g_i2c_debug_failure_hal_error;
+extern volatile uint32_t g_i2c_debug_failure_hal_state;
+extern volatile uint32_t g_i2c_debug_failure_sr1;
+extern volatile uint32_t g_i2c_debug_failure_sr2;
+extern volatile uint32_t g_i2c_debug_failure_duration_ms;
+extern volatile uint32_t g_i2c_debug_failure_mutex_wait_ms;
+extern volatile uint32_t g_i2c_debug_failure_scl;
+extern volatile uint32_t g_i2c_debug_failure_sda;
+extern volatile uint32_t g_i2c_debug_failure_busy;
 #endif
 
 //******************************** Defines **********************************//

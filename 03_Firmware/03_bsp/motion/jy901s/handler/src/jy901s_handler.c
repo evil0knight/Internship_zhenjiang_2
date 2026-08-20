@@ -12,9 +12,15 @@
 #include "jy901s_handler.h"
 
 #include "jy901s_config.h"
+#include "service_test_config.h"
 
 #include <stddef.h>
 #include <stdio.h>
+
+#ifdef AT_TEST
+volatile uint32_t g_jy901s_thread_debug_bits = 0U;
+volatile uint32_t g_jy901s_thread_debug_loop_count = 0U;
+#endif
 
 /**
  * @brief Converts a JY901S driver status to a handler status.
@@ -128,7 +134,13 @@ void jy901s_handler_thread(void *p_argument)
 
     for (;;)
     {
+#ifdef AT_TEST
+        g_jy901s_thread_debug_bits = JY901S_THREAD_BIT_INIT_ENTERED;
+#endif
         status = jy901s_handler_inst(&handler_instance, p_input_arg);
+#ifdef AT_TEST
+        g_jy901s_thread_debug_bits |= JY901S_THREAD_BIT_INIT_RETURNED;
+#endif
         if (JY901S_HANDLER_OK != status)
         {
             if (NULL != handler_instance.pf_data_update)
@@ -156,10 +168,18 @@ void jy901s_handler_thread(void *p_argument)
 
         for (;;)
         {
+#ifdef AT_TEST
+            g_jy901s_thread_debug_bits =
+                JY901S_THREAD_BIT_SAMPLE_ENTERED;
+#endif
             next_deadline_ms += JY901S_SAMPLE_PERIOD_MS;
             driver_status = jy901s_driver_read_sample(
                 handler_instance.p_driver_instance,
                 &sample);
+#ifdef AT_TEST
+            g_jy901s_thread_debug_bits |=
+                JY901S_THREAD_BIT_SAMPLE_RETURNED;
+#endif
             status = jy901s_convert_driver_status(driver_status);
             timestamp_ms = handler_instance.p_timebase_interface->
                 pf_get_tick_ms();
@@ -181,6 +201,10 @@ void jy901s_handler_thread(void *p_argument)
                         &sample,
                         timestamp_ms);
                 }
+#ifdef AT_TEST
+                g_jy901s_thread_debug_bits |=
+                    JY901S_THREAD_BIT_CALLBACK_RETURNED;
+#endif
 #ifdef JY901S_DEBUG_MODE
                 if ((timestamp_ms - last_sample_debug_ms) >=
                     JY901S_DEBUG_SAMPLE_INTERVAL_MS)
@@ -201,6 +225,10 @@ void jy901s_handler_thread(void *p_argument)
                 {
                     handler_instance.pf_data_update(status, NULL, 0U);
                 }
+#ifdef AT_TEST
+                g_jy901s_thread_debug_bits |=
+                    JY901S_THREAD_BIT_CALLBACK_RETURNED;
+#endif
 #ifdef JY901S_DEBUG_MODE
                 if ((timestamp_ms - last_error_debug_ms) >=
                     JY901S_DEBUG_ERROR_INTERVAL_MS)
@@ -222,13 +250,34 @@ void jy901s_handler_thread(void *p_argument)
             }
             else
             {
+#ifdef AT_TEST
+                g_jy901s_thread_debug_bits |=
+                    JY901S_THREAD_BIT_DELAY_ENTERED;
+#endif
                 handler_instance.p_timebase_interface->pf_delay_until_ms(
                     next_deadline_ms);
+#ifdef AT_TEST
+                g_jy901s_thread_debug_bits |=
+                    JY901S_THREAD_BIT_DELAY_RETURNED;
+#endif
             }
+#ifdef AT_TEST
+            g_jy901s_thread_debug_bits |=
+                JY901S_THREAD_BIT_SAMPLE_COMPLETE;
+            g_jy901s_thread_debug_loop_count++;
+#endif
         }
 
+#ifdef AT_TEST
+        g_jy901s_thread_debug_bits |=
+            JY901S_THREAD_BIT_RECOVERY_ENTERED;
+#endif
         jy901s_driver_deinit(handler_instance.p_driver_instance);
         handler_instance.p_timebase_interface->pf_delay_ms(
             JY901S_RECOVERY_RETRY_MS);
+#ifdef AT_TEST
+        g_jy901s_thread_debug_bits |=
+            JY901S_THREAD_BIT_RECOVERY_RETURNED;
+#endif
     }
 }

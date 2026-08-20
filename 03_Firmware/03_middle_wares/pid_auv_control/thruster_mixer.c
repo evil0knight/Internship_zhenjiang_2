@@ -125,6 +125,8 @@ void thruster_mixer_get_default_config(
     p_config->output_limit = PID_AUV_CONTROL_MIXER_OUTPUT_LIMIT;
     p_config->roll_pitch_limit = PID_AUV_CONTROL_ROLL_PITCH_LIMIT;
     p_config->yaw_limit = PID_AUV_CONTROL_YAW_LIMIT;
+    p_config->yaw_minimum_output =
+        PID_AUV_CONTROL_YAW_MINIMUM_OUTPUT;
 }
 
 /**
@@ -149,7 +151,11 @@ bool thruster_mixer_config_is_valid(
         (p_config->output_limit < p_config->roll_pitch_limit) ||
         (p_config->yaw_limit != p_config->yaw_limit) ||
         (0.0F >= p_config->yaw_limit) ||
-        (p_config->output_limit < p_config->yaw_limit))
+        (p_config->output_limit < p_config->yaw_limit) ||
+        (p_config->yaw_minimum_output !=
+            p_config->yaw_minimum_output) ||
+        (0.0F >= p_config->yaw_minimum_output) ||
+        (p_config->yaw_limit < p_config->yaw_minimum_output))
     {
         return false;
     }
@@ -223,6 +229,7 @@ bool thruster_mixer_calculate_with_feedback(
     float roll_pitch[THRUSTER_MIXER_MOTOR_COUNT] = {0};
     float yaw[THRUSTER_MIXER_MOTOR_COUNT] = {0};
     float output[THRUSTER_MIXER_MOTOR_COUNT] = {0};
+    float yaw_input = 0.0F;
     uint32_t motor = 0U;
 
     // thruster_mixer_config_is_valid: 校验混控系数、方向和限幅合法性
@@ -231,6 +238,17 @@ bool thruster_mixer_calculate_with_feedback(
         (NULL == p_feedback))
     {
         return false;
+    }
+    yaw_input = p_input->yaw;
+
+    if (p_input->yaw_motor_mask_valid &&
+        (0U != p_input->yaw_motor_mask) &&
+        (thruster_mixer_abs(yaw_input) <
+            p_config->yaw_minimum_output))
+    {
+        yaw_input = (0.0F > yaw_input) ?
+            -p_config->yaw_minimum_output :
+            p_config->yaw_minimum_output;
     }
 
     for (motor = 0U; motor < THRUSTER_MIXER_MOTOR_COUNT; motor++)
@@ -247,9 +265,14 @@ bool thruster_mixer_calculate_with_feedback(
                 p_input->roll +
             p_config->coefficient[motor][THRUSTER_MIXER_AXIS_PITCH] *
                 p_input->pitch;
-        yaw[motor] =
-            p_config->coefficient[motor][THRUSTER_MIXER_AXIS_YAW] *
-                p_input->yaw;
+        if (!p_input->yaw_motor_mask_valid ||
+            ((motor < THRUSTER_MIXER_HORIZONTAL_COUNT) &&
+             (0U != (p_input->yaw_motor_mask & (1U << motor)))))
+        {
+            yaw[motor] =
+                p_config->coefficient[motor][THRUSTER_MIXER_AXIS_YAW] *
+                    yaw_input;
+        }
     }
 
     p_feedback->roll_pitch_scale = thruster_mixer_desaturate(

@@ -21,6 +21,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define SERVICE_CONTROL_TARGET_DEPTH_VALID (1U << 0)
+#define SERVICE_CONTROL_TARGET_YAW_VALID   (1U << 1)
+
+typedef struct
+{
+    float roll_deg;   // 控制器实际横滚目标，deg
+    float pitch_deg;  // 控制器实际俯仰目标，deg
+    float yaw_deg;    // 控制器当前航向目标，deg
+    float depth_m;    // 控制器当前定深目标，m
+    uint8_t valid_flags; // bit0: depth，bit1: yaw
+} service_control_target_snapshot_t;
+
 typedef struct
 {
     osMessageQueueId_t control_mailbox;              // 控制指令队列
@@ -94,6 +106,10 @@ pid_auv_control_status_t service_control_pid_config_get(
 pid_auv_control_status_t service_control_pid_config_set(
     pid_auv_control_pid_loop_t loop,
     const pid_controller_config_t *p_config);
+
+/** Read a thread-safe snapshot of the active top-level PID targets. */
+bool service_control_target_snapshot_get(
+    service_control_target_snapshot_t *p_snapshot);
 
 /** Temporarily give direct AT motor testing exclusive thruster ownership. */
 void service_control_motor_test_set_active(bool active);

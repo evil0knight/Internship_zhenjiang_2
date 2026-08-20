@@ -11,11 +11,20 @@
 
 #include "temp_dept_handler.h"
 
+#include "service_test_config.h"
+
 #include <stddef.h>
 #include <stdio.h>
 
 #define TEMP_DEPT_SAMPLE_PERIOD_MS         40U
 #define TEMP_DEPT_INIT_RETRY_MS           1000U
+#define TEMP_DEPT_ERROR_RETRY_MS           20U
+#define TEMP_DEPT_OVERRUN_YIELD_MS          1U
+
+#ifdef AT_TEST
+volatile uint32_t g_temp_depth_thread_debug_bits = 0U;
+volatile uint32_t g_temp_depth_thread_debug_loop_count = 0U;
+#endif
 
 /**
  * @brief Converts an MS5837 driver status to a handler status.
@@ -126,7 +135,15 @@ void temp_depth_thread(void *p_argument)
 
     for (;;)
     {
+#ifdef AT_TEST
+        g_temp_depth_thread_debug_bits =
+            TEMP_DEPTH_THREAD_BIT_INIT_ENTERED;
+#endif
         status = temp_dept_handler_inst(&handler_instance, p_input_arg);
+#ifdef AT_TEST
+        g_temp_depth_thread_debug_bits |=
+            TEMP_DEPTH_THREAD_BIT_INIT_RETURNED;
+#endif
         if (TEMP_DEPT_HANDLER_OK == status)
         {
             break;
@@ -147,6 +164,10 @@ void temp_depth_thread(void *p_argument)
 
     for (;;)
     {
+#ifdef AT_TEST
+        g_temp_depth_thread_debug_bits =
+            TEMP_DEPTH_THREAD_BIT_CYCLE_ENTERED;
+#endif
         cycle_start_ms = handler_instance.p_timebase_interface->
             pf_get_tick_count(NULL);
 
@@ -155,6 +176,10 @@ void temp_depth_thread(void *p_argument)
                 handler_instance.p_temp_dept_instance,
                 &temperature,
                 &depth);
+#ifdef AT_TEST
+        g_temp_depth_thread_debug_bits |=
+            TEMP_DEPTH_THREAD_BIT_SAMPLE_RETURNED;
+#endif
         status = temp_dept_convert_driver_status(driver_status);
         timestamp_ms = handler_instance.p_timebase_interface->
             pf_get_tick_count(NULL);
@@ -167,6 +192,10 @@ void temp_depth_thread(void *p_argument)
                 depth,
                 timestamp_ms);
         }
+#ifdef AT_TEST
+        g_temp_depth_thread_debug_bits |=
+            TEMP_DEPTH_THREAD_BIT_CALLBACK_RETURNED;
+#endif
 
 #ifdef MS5837_DEBUG_MODE
         if (TEMP_DEPT_HANDLER_OK == status)
@@ -182,10 +211,54 @@ void temp_depth_thread(void *p_argument)
 #endif
 
         elapsed_ms = timestamp_ms - cycle_start_ms;
-        if (elapsed_ms < TEMP_DEPT_SAMPLE_PERIOD_MS)
+        if (TEMP_DEPT_HANDLER_OK != status)
         {
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_ENTERED;
+#endif
+            handler_instance.p_timebase_interface->pf_rtos_yield(
+                TEMP_DEPT_ERROR_RETRY_MS);
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_RETURNED;
+#endif
+        }
+        else if (elapsed_ms < TEMP_DEPT_SAMPLE_PERIOD_MS)
+        {
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_ENTERED;
+#endif
             handler_instance.p_timebase_interface->pf_rtos_yield(
                 TEMP_DEPT_SAMPLE_PERIOD_MS - elapsed_ms);
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_RETURNED;
+#endif
         }
+        else
+        {
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_ENTERED;
+#endif
+            handler_instance.p_timebase_interface->pf_rtos_yield(
+                TEMP_DEPT_OVERRUN_YIELD_MS);
+#ifdef AT_TEST
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_DELAY_RETURNED;
+#endif
+        }
+#ifdef AT_TEST
+        if (elapsed_ms >= TEMP_DEPT_SAMPLE_PERIOD_MS)
+        {
+            g_temp_depth_thread_debug_bits |=
+                TEMP_DEPTH_THREAD_BIT_PERIOD_OVERRUN;
+        }
+        g_temp_depth_thread_debug_bits |=
+            TEMP_DEPTH_THREAD_BIT_CYCLE_COMPLETE;
+        g_temp_depth_thread_debug_loop_count++;
+#endif
     }
 }

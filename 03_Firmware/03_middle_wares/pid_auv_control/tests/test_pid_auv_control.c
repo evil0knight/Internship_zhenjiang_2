@@ -845,6 +845,44 @@ static void test_depth_cascade_saturation_feedback(void)
     assert(0.0F == control.pid.depth_acceleration.integral_output);
 }
 
+/** @brief 验证偏航低输出分级只改变选中水平推进器 */
+static void test_yaw_motor_staging_mixer(void)
+{
+    thruster_mixer_config_t config = {0};
+    thruster_mixer_input_t input = {0};
+    thruster_mixer_feedback_t feedback = {0};
+    int16_t output[THRUSTER_MIXER_MOTOR_COUNT] = {0};
+
+    thruster_mixer_get_default_config(&config);
+    input.surge = 100.0F;
+    input.yaw = 10.0F;
+    input.yaw_motor_mask_valid = true;
+    input.yaw_motor_mask = (uint8_t)(1U << 0U);
+    assert(thruster_mixer_calculate_with_feedback(
+        &config, &input, output, &feedback));
+    assert(35 == output[0]);
+    assert(100 == output[1]);
+    assert(-100 == output[2]);
+    assert(100 == output[3]);
+
+    input.yaw = -10.0F;
+    assert(thruster_mixer_calculate_with_feedback(
+        &config, &input, output, &feedback));
+    assert(165 == output[0]);
+    assert(100 == output[1]);
+    assert(-100 == output[2]);
+    assert(100 == output[3]);
+
+    input.yaw = 70.0F;
+    input.yaw_motor_mask = 0x0FU;
+    assert(thruster_mixer_calculate_with_feedback(
+        &config, &input, output, &feedback));
+    assert(30 == output[0]);
+    assert(170 == output[1]);
+    assert(-170 == output[2]);
+    assert(30 == output[3]);
+}
+
 /** @brief 验证整个系统的目标捕获和偏航角环绕 */
 static void test_pure_control_target_capture_and_yaw_wrap(void)
 {
@@ -902,6 +940,8 @@ static void test_attitude_angle_deadband(void)
     int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 
     test_control_fixture(&feedback, &command);
+    feedback.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG;
+    feedback.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG;
     command.flags |= PID_AUV_CONTROL_FLAG_ATTITUDE;
     command.roll_setpoint = 100;
     command.pitch_setpoint = -100;
@@ -928,14 +968,8 @@ static void test_attitude_angle_deadband(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(test_float_near(
-        control.calculation.target_roll_rate_dps,
-        1.01F * config.pid.roll_angle.kp,
-        0.001F));
-    assert(test_float_near(
-        control.calculation.target_pitch_rate_dps,
-        -1.01F * config.pid.pitch_angle.kp,
-        0.001F));
+    assert(0.0F == control.calculation.target_roll_rate_dps);
+    assert(0.0F == control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         0.51F * config.pid.yaw_angle.kp,
@@ -951,6 +985,8 @@ static void test_attitude_rate_target_slew(void)
     int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 
     test_control_fixture(&feedback, &command);
+    feedback.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG;
+    feedback.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG;
     command.flags |= PID_AUV_CONTROL_FLAG_ATTITUDE;
     command.roll_setpoint = 1000;
     command.pitch_setpoint = -1000;
@@ -962,16 +998,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(test_float_near(
-        control.calculation.target_roll_rate_dps,
-        control.config.roll_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
-    assert(test_float_near(
-        control.calculation.target_pitch_rate_dps,
-        -control.config.pitch_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
+    assert(0.0F == control.calculation.target_roll_rate_dps);
+    assert(0.0F == control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         control.config.yaw_acceleration_limit_dps2 *
@@ -984,16 +1012,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(test_float_near(
-        control.calculation.target_roll_rate_dps,
-        2.0F * control.config.roll_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
-    assert(test_float_near(
-        control.calculation.target_pitch_rate_dps,
-        -2.0F * control.config.pitch_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
+    assert(0.0F == control.calculation.target_roll_rate_dps);
+    assert(0.0F == control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         2.0F * control.config.yaw_acceleration_limit_dps2 *
@@ -1013,16 +1033,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(test_float_near(
-        control.calculation.target_roll_rate_dps,
-        -control.config.roll_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
-    assert(test_float_near(
-        control.calculation.target_pitch_rate_dps,
-        control.config.pitch_acceleration_limit_dps2 *
-            PID_AUV_CONTROL_PERIOD_S,
-        0.001F));
+    assert(0.0F == control.calculation.target_roll_rate_dps);
+    assert(0.0F == control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         -control.config.yaw_acceleration_limit_dps2 *
@@ -1359,6 +1371,48 @@ static void test_registered_timeouts(void)
     assert(2U == context.stop_count);
 }
 
+/** @brief 验证反馈短暂失效后仍保持原定深目标 */
+static void test_feedback_failure_preserves_depth_target(void)
+{
+    test_context_t context = {0};
+    pid_auv_control_interface_t interface = {0};
+    pid_auv_control_command_t command = {0};
+    pid_auv_control_t control = {0};
+    const float captured_depth_m = 1.234F;
+
+    test_registered_fixture(&context, &interface, &command);
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_register(
+        &control, &interface, NULL));
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
+        &control, &command, true));
+    assert(control.target.depth_valid);
+    assert(test_float_near(
+        control.target.depth_m, captured_depth_m, 0.0001F));
+
+    context.feedback_result = false;
+    context.tick_ms++;
+    command.timestamp_ms = context.tick_ms;
+    assert(PID_AUV_CONTROL_ERROR_FEEDBACK == pid_auv_control_execute(
+        &control, &command, true));
+    assert(1U == context.stop_count);
+    assert(control.target.depth_valid);
+    assert(test_float_near(
+        control.target.depth_m, captured_depth_m, 0.0001F));
+
+    context.feedback_result = true;
+    context.feedback.depth_mm = 2000;
+    context.feedback.imu_timestamp_ms = context.tick_ms;
+    context.feedback.depth_timestamp_ms = context.tick_ms;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
+        &control, &command, true));
+    assert(control.target.depth_valid);
+    assert(test_float_near(
+        control.target.depth_m, captured_depth_m, 0.0001F));
+
+    pid_auv_control_stop(&control);
+    assert(!control.target.depth_valid);
+}
+
 /** @brief 验证指定单个 PID 环的运行时配置接口 */
 static void test_pid_runtime_configuration(void)
 {
@@ -1403,6 +1457,7 @@ int main(void)
     test_thruster_mixer_axes_and_desaturation();
     test_depth_thrust_compensation_and_manual_bypass();
     test_depth_cascade_saturation_feedback();
+    test_yaw_motor_staging_mixer();
     test_pure_control_target_capture_and_yaw_wrap();
     test_attitude_angle_deadband();
     test_attitude_rate_target_slew();
@@ -1411,6 +1466,7 @@ int main(void)
     test_horizontal_output_stops_without_slew();
     test_registered_execution_and_motor_failure();
     test_registered_timeouts();
+    test_feedback_failure_preserves_depth_target();
     test_pid_runtime_configuration();
     (void)puts("pid_auv_control tests passed");
     return 0;

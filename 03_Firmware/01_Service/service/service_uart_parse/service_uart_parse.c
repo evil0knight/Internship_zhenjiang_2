@@ -20,6 +20,10 @@
 #include "service_uart_parse.h"
 
 #include "bsp_uart_driver.h"
+#ifdef AT_TEST
+#include "jy901s_handler.h"
+#include "temp_dept_handler.h"
+#endif
 
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -143,7 +147,7 @@ static volatile uint32_t g_test_handler_stack_free = UINT32_MAX;
 volatile uint32_t g_parameter_thread_debug_bits = 0U;
 volatile uint32_t g_parameter_thread_debug_loop_count = 0U;
 static osThreadId_t g_parameter_thread_debug_id = NULL;
-static char g_parameter_debug_response[160] = {0};
+static char g_parameter_debug_response[256] = {0};
 #endif
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
 volatile uint32_t g_control_link_debug_bits = 0U;
@@ -350,6 +354,10 @@ static void service_uart_send_parameter_debug(void)
     uint32_t queue_space = osMessageQueueGetSpace(g_parameter_queue);
     uint32_t parse_loops = g_uart_parse_debug_loop_count;
     uint32_t control_loops = g_control_debug_loop_count;
+    uint32_t temp_bits = g_temp_depth_thread_debug_bits;
+    uint32_t temp_loops = g_temp_depth_thread_debug_loop_count;
+    uint32_t imu_bits = g_jy901s_thread_debug_bits;
+    uint32_t imu_loops = g_jy901s_thread_debug_loop_count;
     osThreadId_t thread_id = NULL;
 
     taskENTER_CRITICAL();
@@ -444,6 +452,46 @@ static void service_uart_send_parameter_debug(void)
             sizeof(g_parameter_debug_response),
             &index,
             control_loops) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",TEMP=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            temp_bits) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",TLOOPS=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            temp_loops) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",IMU=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            imu_bits) ||
+        !service_uart_debug_append_text(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            ",ILOOPS=0x") ||
+        !service_uart_debug_append_hex32(
+            g_parameter_debug_response,
+            sizeof(g_parameter_debug_response),
+            &index,
+            imu_loops) ||
         !service_uart_debug_append_text(
             g_parameter_debug_response,
             sizeof(g_parameter_debug_response),

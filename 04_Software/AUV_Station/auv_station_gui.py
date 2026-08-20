@@ -66,11 +66,13 @@ from auv_protocol import (
     build_pid_get_all_command,
     build_pid_get_loop_command,
     build_pid_set_command,
+    build_pid_target_query_command,
     build_sensor_query_command,
     build_test_query_command,
     parse_pid_loop_line,
     parse_motor_line,
     parse_parameter_debug_line,
+    parse_pid_target_line,
     parse_sensor_line,
     parse_test_control_line,
     parse_test_at_line,
@@ -93,6 +95,19 @@ BORDER = "#CBD5D9"
 TEAL = "#087E8B"
 GREEN = "#147D64"
 RED = "#C0392B"
+
+I2C_HAL_ERROR_NAMES = {
+    0x00000001: "BERR",
+    0x00000002: "ARLO",
+    0x00000004: "AF",
+    0x00000008: "OVR",
+    0x00000010: "DMA",
+    0x00000020: "TIMEOUT",
+    0x00000040: "SIZE",
+    0x00000080: "DMA_PARAM",
+    0x00000100: "INVALID_CALLBACK",
+    0x00000200: "WRONG_START",
+}
 
 PID_LOOP_DISPLAY_NAMES = (
     "深度位置环",
@@ -212,7 +227,9 @@ class RecordingTransport:
         try:
             data = self._transport.receive(size)
         except Exception as exc:
-            self._recorder.record("RX_ERROR", str(exc))
+            is_closing = getattr(self._transport, "is_closing", None)
+            if not callable(is_closing) or not is_closing():
+                self._recorder.record("RX_ERROR", str(exc))
             raise
         if data:
             self._recorder.record_bytes("RX", data)
@@ -224,6 +241,7 @@ class RecordingTransport:
 
 class TcpTransport:
     def __init__(self, host: str, port: int) -> None:
+        self._closed = False
         self._socket = socket.create_connection((host, port), timeout=3.0)
         self._socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._socket.settimeout(0.1)
@@ -232,15 +250,25 @@ class TcpTransport:
         self._socket.sendall(data)
 
     def receive(self, size: int = 512) -> bytes:
+        if self._closed:
+            raise ConnectionError("TCP transport closed")
         try:
             data = self._socket.recv(size)
         except socket.timeout:
             return b""
+        except OSError as exc:
+            if self._closed:
+                raise ConnectionError("TCP transport closed") from exc
+            raise
         if not data:
             raise ConnectionError("TCP peer closed the connection")
         return data
 
+    def is_closing(self) -> bool:
+        return self._closed
+
     def close(self) -> None:
+        self._closed = True
         self._socket.close()
 
 
@@ -248,6 +276,7 @@ class SerialTransport:
     def __init__(self, port: str, baud: int) -> None:
         import serial
 
+        self._closed = False
         self._serial = serial.Serial(
             port=port,
             baudrate=baud,
@@ -262,9 +291,15 @@ class SerialTransport:
         self._serial.write(data)
 
     def receive(self, size: int = 512) -> bytes:
+        if self._closed:
+            raise ConnectionError("serial transport closed")
         return self._serial.read(size)
 
+    def is_closing(self) -> bool:
+        return self._closed
+
     def close(self) -> None:
+        self._closed = True
         self._serial.close()
 
 
@@ -395,6 +430,8 @@ class AuvStationWindow(QMainWindow):
             Path(__file__).resolve().parent / "logs")
 
         self.transport = None
+        self._receive_thread = None
+        self._receive_stop_event = threading.Event()
         self.connecting = False
         self.sequence = 0
         self.armed = False
@@ -419,6 +456,7 @@ class AuvStationWindow(QMainWindow):
         self.sensor_pending = False
         self.sensor_pending_deadline = 0.0
         self.sensor_response_received = False
+        self.sensor_request_stage = None
         self.test_enabled = False
         self.test_pending = False
         self.test_pending_deadline = 0.0
@@ -879,7 +917,7 @@ class AuvStationWindow(QMainWindow):
         layout.setContentsMargins(0, 8, 0, 0)
 
         actions = QHBoxLayout()
-        query_button = QPushButton("查询传感器")
+        query_button = QPushButton("查询传感器与控制目标")
         query_button.setObjectName("connect")
         query_button.clicked.connect(self.query_sensor)
         actions.addWidget(query_button)
@@ -1080,6 +1118,15 @@ class AuvStationWindow(QMainWindow):
         return "I2C 链路正常"
 
     @staticmethod
+    def _describe_i2c_hal_error(error_code: int) -> str:
+        if error_code == 0:
+            return "NONE"
+        names = [
+            name for bit, name in I2C_HAL_ERROR_NAMES.items()
+            if 0 != (error_code & bit)
+        ]
+        return "|".join(names) if names else "UNKNOWN"
+
     def _describe_at_test(snapshot: TestAtSnapshot) -> str:
         stages = (
             "AT 行已进入参数队列",
@@ -1153,6 +1200,47 @@ class AuvStationWindow(QMainWindow):
             f"未知状态 {snapshot.thread_state}")
         return f"{stage}；线程={state}"
 
+    @staticmethod
+    def _describe_temp_depth_debug(bits: int) -> str:
+        stages = (
+            (8, "初始化已返回"),
+            (7, "正在初始化"),
+            (6, "周期超时，未进入延时"),
+            (5, "采样周期完成"),
+            (4, "周期延时已返回"),
+            (3, "正在周期延时"),
+            (2, "数据回调已返回"),
+            (1, "传感器采样已返回"),
+            (0, "正在读取传感器"),
+        )
+        if bits == 0:
+            return "尚未进入线程"
+        for bit, text in stages:
+            if bits & (1 << bit):
+                return text
+        return "未知阶段"
+
+    @staticmethod
+    def _describe_imu_debug(bits: int) -> str:
+        stages = (
+            (9, "恢复延时已返回"),
+            (8, "正在恢复传感器"),
+            (7, "采样周期完成"),
+            (6, "周期延时已返回"),
+            (5, "正在周期延时"),
+            (4, "数据回调已返回"),
+            (3, "传感器采样已返回"),
+            (2, "正在读取传感器"),
+            (1, "初始化已返回"),
+            (0, "正在初始化"),
+        )
+        if bits == 0:
+            return "尚未进入线程"
+        for bit, text in stages:
+            if bits & (1 << bit):
+                return text
+        return "未知阶段"
+
     def _complete_test_request(self) -> None:
         control = self.test_control_snapshot
         i2c = self.test_i2c_snapshot
@@ -1184,8 +1272,16 @@ class AuvStationWindow(QMainWindow):
             f"LAST=0x{i2c.failure_bits:02X}，DONE={i2c.complete_count}，"
             f"FAIL={i2c.failure_count}，RECOVER={i2c.recovery_count}，"
             f"RECOVER_FAIL={i2c.recovery_failure_count}，"
+            f"HAL={i2c.hal_status}，HAL_ERR=0x{i2c.hal_error:08X}，"
+            f"STATE=0x{i2c.hal_state:08X}，"
+            f"SR1=0x{i2c.sr1:04X}，SR2=0x{i2c.sr2:04X}，"
+            f"DUR={i2c.failure_duration_ms} ms，"
+            f"MUTEX={i2c.mutex_wait_ms} ms，"
             f"PULSES={i2c.recovery_clock_pulses}，"
             f"SCL={i2c.scl}，SDA={i2c.sda}，BUSY={i2c.busy}")
+        self.log(
+            f"TEST I2C HAL_ERR={i2c.hal_error:08X} "
+            f"{self._describe_i2c_hal_error(i2c.hal_error)}")
         self.log(
             f"TEST UART：{uart_text}；ERR=0x{uart.last_error:08X}，"
             f"ERRORS={uart.error_count}，ORE={uart.overrun_count}，"
@@ -1213,7 +1309,17 @@ class AuvStationWindow(QMainWindow):
                     f"LOOPS={parameter.loop_count}，"
                     f"STACK_FREE={parameter.stack_free_bytes} 字节，"
                     f"QUEUE={parameter.queue_count}/"
-                    f"{parameter.queue_count + parameter.queue_space}")
+                    f"{parameter.queue_count + parameter.queue_space}，"
+                    f"PARSE={parameter.parse_loop_count}，"
+                    f"CTRL={parameter.control_loop_count}")
+                self.log(
+                    "TEST 传感器线程："
+                    f"深度={self._describe_temp_depth_debug(parameter.temp_depth_bits)}，"
+                    f"BITS=0x{parameter.temp_depth_bits:08X}，"
+                    f"LOOPS={parameter.temp_depth_loop_count}；"
+                    f"IMU={self._describe_imu_debug(parameter.imu_bits)}，"
+                    f"BITS=0x{parameter.imu_bits:08X}，"
+                    f"LOOPS={parameter.imu_loop_count}")
             except ValueError as exc:
                 self.log(f"TEST parameter 诊断解析失败：{exc}")
             return True
@@ -1313,6 +1419,7 @@ class AuvStationWindow(QMainWindow):
             self.disconnect()
             return
         self.sensor_pending = True
+        self.sensor_request_stage = "sensor"
         self.sensor_pending_deadline = (
             time.monotonic() + SENSOR_REQUEST_TIMEOUT_S)
         self.sensor_response_received = False
@@ -1321,7 +1428,7 @@ class AuvStationWindow(QMainWindow):
     def _handle_sensor_at_line(self, line: str) -> bool:
         if not self.sensor_pending:
             return False
-        if line.startswith("+SENSOR:"):
+        if self.sensor_request_stage == "sensor" and line.startswith("+SENSOR:"):
             try:
                 snapshot = parse_sensor_line(line)
             except ValueError as exc:
@@ -1334,8 +1441,8 @@ class AuvStationWindow(QMainWindow):
                 f"IMU={'有效' if imu_valid else '无效'}",
                 (f"{snapshot.temperature_centi_c / 100.0:.2f} °C"
                  if depth_valid else "--"),
-                (f"{snapshot.depth_mm} mm  "
-                 f"({snapshot.depth_mm / 1000.0:.3f} m)"
+                (f"{snapshot.depth_mm / 1000.0:.3f} m / "
+                 f"{snapshot.depth_mm} mm"
                  if depth_valid else "--"),
                 (f"{snapshot.roll_cdeg / 100.0:.2f}°"
                  if imu_valid else "--"),
@@ -1348,15 +1455,55 @@ class AuvStationWindow(QMainWindow):
                 item.setText(value)
             self.sensor_response_received = True
             return True
+        if self.sensor_request_stage == "pid_target" and line.startswith(
+                "+PIDTARGET:"):
+            try:
+                snapshot = parse_pid_target_line(line)
+            except ValueError as exc:
+                self._sensor_request_failed(str(exc))
+                return True
+            depth_target_valid = bool(snapshot.valid_flags & 0x01)
+            yaw_target_valid = bool(snapshot.valid_flags & 0x02)
+            target_values = (
+                f"{snapshot.roll_deg:.2f}°",
+                f"{snapshot.pitch_deg:.2f}°",
+                (f"{snapshot.yaw_deg:.2f}°" if yaw_target_valid else "--"),
+                (f"{snapshot.depth_m:.3f} m"
+                 if depth_target_valid else "--"),
+            )
+            # Keep the target visible beside the corresponding live reading.
+            for index, target in zip((2, 3, 4, 5),
+                                     (target_values[3], target_values[0],
+                                      target_values[1], target_values[2])):
+                live = self.sensor_value_items[index].text()
+                if live != "--" and target != "--":
+                    self.sensor_value_items[index].setText(
+                        f"{live}（目标：{target}）")
+            self.sensor_response_received = True
+            return True
         if line == "OK":
             if not self.sensor_response_received:
-                self._sensor_request_failed("传感器应答不完整")
+                self._sensor_request_failed("查询应答不完整")
+                return True
+            if self.sensor_request_stage == "sensor":
+                try:
+                    self.transport.send(build_pid_target_query_command())
+                except Exception as exc:
+                    self._sensor_request_failed(f"控制目标查询发送失败：{exc}")
+                    self.disconnect()
+                    return True
+                self.sensor_request_stage = "pid_target"
+                self.sensor_response_received = False
+                self.sensor_pending_deadline = (
+                    time.monotonic() + SENSOR_REQUEST_TIMEOUT_S)
+                self.sensor_status.setText("正在查询 PID 控制目标...")
                 return True
             self.sensor_pending = False
             self.sensor_pending_deadline = 0.0
             self.sensor_response_received = False
-            self.sensor_status.setText("传感器查询完成")
-            self.log("传感器查询完成")
+            self.sensor_request_stage = None
+            self.sensor_status.setText("传感器与控制目标查询完成")
+            self.log("传感器与控制目标查询完成")
             return True
         if line.startswith("ERROR:"):
             self._sensor_request_failed(line)
@@ -1367,6 +1514,7 @@ class AuvStationWindow(QMainWindow):
         self.sensor_pending = False
         self.sensor_pending_deadline = 0.0
         self.sensor_response_received = False
+        self.sensor_request_stage = None
         self.sensor_status.setText(f"传感器查询失败：{reason}")
         self.log(f"传感器查询失败：{reason}")
 
@@ -1437,6 +1585,7 @@ class AuvStationWindow(QMainWindow):
         self.sensor_pending = False
         self.sensor_pending_deadline = 0.0
         self.sensor_response_received = False
+        self.sensor_request_stage = None
         self.motor_pending_operation = None
         self.motor_query_received = False
         self.motor_command_speeds = (0,) * 8
@@ -1806,7 +1955,8 @@ class AuvStationWindow(QMainWindow):
     def _receive_worker(self, transport) -> None:
         decoder = MixedStreamDecoder()
         try:
-            while self.transport is transport:
+            while (not self._receive_stop_event.is_set() and
+                   self.transport is transport):
                 data = transport.receive()
                 if not data:
                     continue
@@ -1814,7 +1964,8 @@ class AuvStationWindow(QMainWindow):
                     self.link_signals.stream_event_received.emit(
                         transport, event)
         except Exception as exc:
-            if self.transport is transport:
+            if (not self._receive_stop_event.is_set() and
+                    self.transport is transport):
                 self.link_signals.receive_failed.emit(transport, str(exc))
 
     def _stream_event_received(self, transport, event) -> None:
@@ -1980,6 +2131,7 @@ class AuvStationWindow(QMainWindow):
 
     def _connected(self, transport, settings) -> None:
         self.transport = transport
+        self._receive_stop_event.clear()
         self.connecting = False
         self.connect_button.setText("断开")
         self.connect_button.setEnabled(True)
@@ -1987,11 +2139,13 @@ class AuvStationWindow(QMainWindow):
         self.link_status.setStyleSheet(f"color: {GREEN};")
         separator = " @ " if settings[0] == "serial" else ":"
         self.log(f"通信已连接：{settings[1]}{separator}{settings[2]}")
-        threading.Thread(
+        receive_thread = threading.Thread(
             target=self._receive_worker,
             args=(transport,),
             daemon=True,
-        ).start()
+        )
+        self._receive_thread = receive_thread
+        receive_thread.start()
 
     def _connect_failed(self, error: str) -> None:
         self.connecting = False
@@ -2005,6 +2159,9 @@ class AuvStationWindow(QMainWindow):
     def disconnect(self) -> None:
         transport = self.transport
         self.transport = None
+        self._receive_stop_event.set()
+        receive_thread = self._receive_thread
+        self._receive_thread = None
         self._set_test_enabled(False)
         self.parameter_requests.clear()
         self.pending_parameter_request = None
@@ -2014,6 +2171,7 @@ class AuvStationWindow(QMainWindow):
         self.sensor_pending = False
         self.sensor_pending_deadline = 0.0
         self.sensor_response_received = False
+        self.sensor_request_stage = None
         self.motor_pending_operation = None
         self.motor_pending_deadline = 0.0
         self.motor_query_received = False
@@ -2032,6 +2190,9 @@ class AuvStationWindow(QMainWindow):
                 self.log(f"最终锁定帧发送失败：{exc}")
             finally:
                 transport.close()
+            if (receive_thread is not None and receive_thread.is_alive() and
+                    receive_thread is not threading.current_thread()):
+                receive_thread.join(timeout=0.5)
             self.log("通信已断开，控制状态已锁定")
         self.connect_button.setText("连接")
         self.connect_button.setEnabled(True)
@@ -2073,6 +2234,7 @@ class AuvStationWindow(QMainWindow):
             self.sensor_pending = False
             self.sensor_pending_deadline = 0.0
             self.sensor_response_received = False
+            self.sensor_request_stage = None
             self.motor_pending_operation = None
             self.motor_command_speeds = (0,) * 8
             self._send_motor_request("stop", build_motor_stop_command())

@@ -10,6 +10,7 @@ from auv_protocol import (
     MixedStreamDecoder,
     ParameterDebugSnapshot,
     PidConfig,
+    PidTargetSnapshot,
     SensorSnapshot,
     TestAtSnapshot,
     TestControlSnapshot,
@@ -22,6 +23,7 @@ from auv_protocol import (
     build_pid_get_all_command,
     build_pid_get_loop_command,
     build_pid_set_command,
+    build_pid_target_query_command,
     build_sensor_query_command,
     build_test_query_command,
     crc16_ccitt,
@@ -29,6 +31,7 @@ from auv_protocol import (
     parse_pid_loop_line,
     parse_motor_line,
     parse_parameter_debug_line,
+    parse_pid_target_line,
     parse_sensor_line,
     parse_test_control_line,
     parse_test_at_line,
@@ -159,6 +162,22 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_sensor_line("+SENSOR:VALID=4,TEMP=0,DEPTH=0,ROLL=0,PITCH=0,YAW=0")
 
+    def test_pid_target_query_and_response(self):
+        self.assertEqual(
+            build_pid_target_query_command(), b"AT+PIDTARGET?\r\n")
+        self.assertEqual(
+            parse_pid_target_line(
+                "+PIDTARGET:VALID=0x03,ROLL_DEG=1.45,PITCH_DEG=4.65,"
+                "YAW_DEG=-99.5,DEPTH_M=0.31"
+            ),
+            PidTargetSnapshot(3, 1.45, 4.65, -99.5, 0.31),
+        )
+        with self.assertRaises(ValueError):
+            parse_pid_target_line(
+                "+PIDTARGET:VALID=0x04,ROLL_DEG=0,PITCH_DEG=0,"
+                "YAW_DEG=0,DEPTH_M=0"
+            )
+
     def test_diagnostic_query_and_response(self):
         self.assertEqual(build_test_query_command(), b"AT+TEST?\r\n")
         control = parse_test_control_line(
@@ -175,7 +194,8 @@ class ProtocolTests(unittest.TestCase):
 
         i2c = parse_test_i2c_line(
             "+TESTI2C:BITS=0x00,LAST_BITS=0x07,ERR=3,OP=4,HAL=1,"
-            "AGE=12,DONE=300,FAIL=2,RECOVER=3,RECOVER_FAIL=1,"
+            "HAL_ERR=0x00000004,STATE=0x00000020,SR1=0x0400,SR2=0x0002,"
+            "DUR=10,MUTEX=1,AGE=12,DONE=300,FAIL=2,RECOVER=3,RECOVER_FAIL=1,"
             "PULSES=9,SCL=1,SDA=1,BUSY=0"
         )
         self.assertEqual(i2c.failure_bits, 0x07)
@@ -183,6 +203,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(i2c.recovery_count, 3)
         self.assertEqual(i2c.recovery_failure_count, 1)
         self.assertEqual(i2c.recovery_clock_pulses, 9)
+        self.assertEqual(i2c.hal_error, 0x04)
+        self.assertEqual(i2c.hal_state, 0x20)
+        self.assertEqual((i2c.sr1, i2c.sr2), (0x0400, 0x0002))
+        self.assertEqual((i2c.failure_duration_ms, i2c.mutex_wait_ms), (10, 1))
         self.assertEqual((i2c.scl, i2c.sda, i2c.busy), (1, 1, 0))
         self.assertIsInstance(i2c, TestI2cSnapshot)
 
@@ -209,13 +233,21 @@ class ProtocolTests(unittest.TestCase):
         parameter = parse_parameter_debug_line(
             "+PARAMDBG:BITS=0x00000001,LOOPS=0x0000002A,"
             "STATE=0x00000003,STACK=0x0000029C,QCOUNT=0x00000004,"
-            "QSPACE=0x00000000"
+            "QSPACE=0x00000000,PARSE=0x00000064,CTRL=0x000003E8,"
+            "TEMP=0x0000003F,TLOOPS=0x00000019,"
+            "IMU=0x000000FF,ILOOPS=0x000000C8"
         )
         self.assertEqual(parameter.bits, 1)
         self.assertEqual(parameter.loop_count, 42)
         self.assertEqual(parameter.thread_state, 3)
         self.assertEqual(parameter.stack_free_bytes, 668)
         self.assertEqual((parameter.queue_count, parameter.queue_space), (4, 0))
+        self.assertEqual(parameter.parse_loop_count, 100)
+        self.assertEqual(parameter.control_loop_count, 1000)
+        self.assertEqual(parameter.temp_depth_bits, 0x3F)
+        self.assertEqual(parameter.temp_depth_loop_count, 25)
+        self.assertEqual(parameter.imu_bits, 0xFF)
+        self.assertEqual(parameter.imu_loop_count, 200)
         self.assertIsInstance(parameter, ParameterDebugSnapshot)
 
     def test_malformed_diagnostic_response_is_rejected(self):
@@ -228,7 +260,8 @@ class ProtocolTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             parse_test_i2c_line(
-                "+TESTI2C:BITS=0,LAST_BITS=0,ERR=0,OP=0,HAL=0,AGE=0,DONE=0"
+                "+TESTI2C:BITS=0,LAST_BITS=0,ERR=0,OP=0,HAL=0,"
+                "HAL_ERR=0,STATE=0,SR1=0,SR2=0,DUR=0,MUTEX=0,AGE=0,DONE=0"
             )
         with self.assertRaises(ValueError):
             parse_test_at_line("+TESTAT:BITS=broken")
