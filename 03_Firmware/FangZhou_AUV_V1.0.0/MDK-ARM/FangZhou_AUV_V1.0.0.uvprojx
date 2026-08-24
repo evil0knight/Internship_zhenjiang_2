@@ -367,11 +367,11 @@
             <Rwpi>0</Rwpi>
             <noStLib>0</noStLib>
             <RepFail>1</RepFail>
-            <useFile>0</useFile>
+            <useFile>1</useFile>
             <TextAddressRange></TextAddressRange>
             <DataAddressRange></DataAddressRange>
             <pXoBase></pXoBase>
-            <ScatterFile></ScatterFile>
+            <ScatterFile>FangZhou_AUV_V1.0.0/FangZhou_AUV_V1_0_0.sct</ScatterFile>
             <IncludeLibs></IncludeLibs>
             <IncludeLibsPath></IncludeLibsPath>
             <Misc></Misc>
@@ -1243,6 +1243,11 @@
               <FileName>user_init.c</FileName>
               <FileType>1</FileType>
               <FilePath>../../01_App/app/app_init/user_init.c</FilePath>
+            </File>
+            <File>
+              <FileName>system_health.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../../01_App/app/app_init/system_health.c</FilePath>
             </File>
             <File>
               <FileName>user_periph_setup.c</FileName>

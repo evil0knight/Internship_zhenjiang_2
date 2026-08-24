@@ -20,6 +20,7 @@
 #include "service_uart_parse.h"
 
 #include "bsp_uart_driver.h"
+#include "system_health.h"
 #ifdef AT_TEST
 #include "jy901s_handler.h"
 #include "temp_dept_handler.h"
@@ -681,23 +682,39 @@ void service_uart_parse_thread(void *p_argument)
 #ifdef AT_TEST
         service_uart_parse_debug_heartbeat();
 #endif
+        system_health_mark(SYSTEM_TASK_UART_PARSE,
+            SYSTEM_STAGE_UART_WAIT,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_UART_WAIT));
         (void)osMessageQueueGet(
             g_parse_mailbox,
             &notify_value,
             NULL,
             SERVICE_UART_POLL_PERIOD_MS);
 
+        system_health_mark(SYSTEM_TASK_UART_PARSE,
+            SYSTEM_STAGE_UART_DMA,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_UART_DMA));
         if (bsp_uart_driver_receive_maintain())
         {
             service_uart_parser_reset();
         }
 
+        system_health_mark(SYSTEM_TASK_UART_PARSE,
+            SYSTEM_STAGE_UART_READ,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_UART_READ));
         while (mid_circular_buffer_read(g_circular_buffer, &data))
         {
+            system_health_mark(SYSTEM_TASK_UART_PARSE,
+                SYSTEM_STAGE_UART_PARSE,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_UART_PARSE));
             service_uart_parse_byte(data);
         }
 
         service_uart_check_at_timeout();
+        system_health_mark(SYSTEM_TASK_UART_PARSE,
+            SYSTEM_STAGE_UART_COMPLETE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_UART_COMPLETE));
+        system_health_heartbeat(SYSTEM_TASK_UART_PARSE);
     }
 }
 

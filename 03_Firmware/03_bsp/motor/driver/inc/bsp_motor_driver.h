@@ -27,9 +27,9 @@
 
 #define MOTOR_SPEED_MIN                (-1000)
 #define MOTOR_SPEED_MAX                1000
-#define MOTOR_SPEED_STOP_THRESHOLD      20
-#define MOTOR_SPEED_START_THRESHOLD     55
-#define MOTOR_SPEED_DEAD_BAND           65
+#define MOTOR_SPEED_STOP_THRESHOLD      10
+#define MOTOR_SPEED_START_THRESHOLD     20
+#define MOTOR_SPEED_DEAD_BAND           30
 #define MOTOR_PWM_MIN_US               1000U
 #define MOTOR_PWM_NEUTRAL_US           1500U
 #define MOTOR_PWM_MAX_US               2000U

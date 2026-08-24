@@ -12,6 +12,7 @@
 #include "temp_dept_handler.h"
 
 #include "service_test_config.h"
+#include "system_health.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -119,6 +120,7 @@ void temp_depth_thread(void *p_argument)
     uint32_t cycle_start_ms = 0U;
     uint32_t elapsed_ms = 0U;
     uint32_t timestamp_ms = 0U;
+    uint32_t retry_elapsed_ms = 0U;
     temp_dept_status_t status = TEMP_DEPT_HANDLER_RESOURCE;
     ms5837_driver_status_t driver_status = MS5837_DRIVER_ERROR_RESOURCE;
     ms5837_driver_t ms5837_driver_instance = {0};
@@ -135,11 +137,15 @@ void temp_depth_thread(void *p_argument)
 
     for (;;)
     {
+        system_health_mark(SYSTEM_TASK_TEMP_DEPTH,
+            SYSTEM_STAGE_SENSOR_INIT,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_INIT));
 #ifdef AT_TEST
         g_temp_depth_thread_debug_bits =
             TEMP_DEPTH_THREAD_BIT_INIT_ENTERED;
 #endif
         status = temp_dept_handler_inst(&handler_instance, p_input_arg);
+        system_health_heartbeat(SYSTEM_TASK_TEMP_DEPTH);
 #ifdef AT_TEST
         g_temp_depth_thread_debug_bits |=
             TEMP_DEPTH_THREAD_BIT_INIT_RETURNED;
@@ -158,12 +164,21 @@ void temp_depth_thread(void *p_argument)
         printf("temp depth init failed: %ld\r\n", (long)status);
 #endif
 
-        p_input_arg->p_timebase_driver_interface->pf_rtos_yield(
-            TEMP_DEPT_INIT_RETRY_MS);
+        for (retry_elapsed_ms = 0U;
+             retry_elapsed_ms < TEMP_DEPT_INIT_RETRY_MS;
+             retry_elapsed_ms += SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS)
+        {
+            p_input_arg->p_timebase_driver_interface->pf_rtos_yield(
+                SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS);
+            system_health_heartbeat(SYSTEM_TASK_TEMP_DEPTH);
+        }
     }
 
     for (;;)
     {
+        system_health_mark(SYSTEM_TASK_TEMP_DEPTH,
+            SYSTEM_STAGE_SENSOR_SAMPLE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_SAMPLE));
 #ifdef AT_TEST
         g_temp_depth_thread_debug_bits =
             TEMP_DEPTH_THREAD_BIT_CYCLE_ENTERED;
@@ -176,6 +191,9 @@ void temp_depth_thread(void *p_argument)
                 handler_instance.p_temp_dept_instance,
                 &temperature,
                 &depth);
+        system_health_mark(SYSTEM_TASK_TEMP_DEPTH,
+            SYSTEM_STAGE_SENSOR_RETURN,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_RETURN));
 #ifdef AT_TEST
         g_temp_depth_thread_debug_bits |=
             TEMP_DEPTH_THREAD_BIT_SAMPLE_RETURNED;
@@ -186,6 +204,9 @@ void temp_depth_thread(void *p_argument)
 
         if (NULL != handler_instance.pf_data_update)
         {
+            system_health_mark(SYSTEM_TASK_TEMP_DEPTH,
+                SYSTEM_STAGE_SENSOR_PUBLISH,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_PUBLISH));
             handler_instance.pf_data_update(
                 status,
                 temperature,
@@ -260,5 +281,9 @@ void temp_depth_thread(void *p_argument)
             TEMP_DEPTH_THREAD_BIT_CYCLE_COMPLETE;
         g_temp_depth_thread_debug_loop_count++;
 #endif
+        system_health_mark(SYSTEM_TASK_TEMP_DEPTH,
+            SYSTEM_STAGE_SENSOR_COMPLETE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_COMPLETE));
+        system_health_heartbeat(SYSTEM_TASK_TEMP_DEPTH);
     }
 }

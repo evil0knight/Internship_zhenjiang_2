@@ -24,6 +24,7 @@
 #include "service_control.h"
 #include "service_parameter.h"
 #include "service_uart_parse.h"
+#include "system_health.h"
 #include "jy901s_handler.h"
 #include "temp_dept_handler.h"
 
@@ -78,7 +79,10 @@ st_usertaskcfg_t st_usertaskcfg[USER_IDX_MAX] =
      osPriorityAboveNormal, NULL, &g_temp_dept_handler_input_arg},
 
     {"jy901s_thread", jy901s_handler_thread, 256U * 4U,
-     osPriorityHigh, NULL, &g_jy901s_handler_input_arg}
+     osPriorityHigh, NULL, &g_jy901s_handler_input_arg},
+
+    {"health_monitor", system_health_thread, 128U * 4U,
+     osPriorityLow, NULL, NULL}
 };
 
 //******************************** Variables ********************************//

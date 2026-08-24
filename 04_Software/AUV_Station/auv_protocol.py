@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import struct
 
 
@@ -121,6 +122,11 @@ class TestControlSnapshot:
     motor_output: tuple[int, ...]
     frame_count: int
     complete_count: int
+    damping_diagnostic_available: bool
+    attitude_damping_active: bool
+    damping_stable_ms: int
+    target_roll_deg: float
+    target_pitch_deg: float
 
 
 @dataclass(frozen=True)
@@ -413,6 +419,10 @@ def build_test_query_command() -> bytes:
     return b"AT+TEST?\r\n"
 
 
+def build_crash_query_command() -> bytes:
+    return b"AT+CRASH?\r\n"
+
+
 def _parse_test_fields(
         text: str, prefix: str, expected_names: tuple[str, ...]) -> dict[str, str]:
     if not text.startswith(prefix):
@@ -436,6 +446,16 @@ def _parse_test_integer(value: str) -> int:
         raise ValueError("invalid test response value") from exc
 
 
+def _parse_test_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ValueError("invalid test response value") from exc
+    if not math.isfinite(parsed):
+        raise ValueError("invalid test response value")
+    return parsed
+
+
 def _parse_test_vector(value: str, count: int) -> tuple[int, ...]:
     parts = value.split("/")
     if len(parts) != count:
@@ -444,16 +464,28 @@ def _parse_test_vector(value: str, count: int) -> tuple[int, ...]:
 
 
 def parse_test_control_line(text: str) -> TestControlSnapshot:
-    names = (
+    prefix = "+TESTCTRL:"
+    base_names = (
         "BITS", "ERR", "EXEC", "AGE", "SEQ", "FLAGS", "CMD_AGE",
         "LINK", "TEST", "AXIS", "FB", "IMU_AGE", "DEPTH_AGE",
         "OUT", "FRAMES", "DONE",
     )
-    fields = _parse_test_fields(text, "+TESTCTRL:", names)
+    extended_names = base_names + ("DAMP", "DAMP_MS", "ROLL_T", "PITCH_T")
+    if not text.startswith(prefix):
+        raise ValueError("not a test response")
+    part_count = len(text[len(prefix):].split(","))
+    names = base_names if part_count == len(base_names) else extended_names
+    fields = _parse_test_fields(text, prefix, names)
+    damping_diagnostic_available = names != base_names
+    if not damping_diagnostic_available:
+        fields.update({
+            "DAMP": "0", "DAMP_MS": "0", "ROLL_T": "0", "PITCH_T": "0"})
+        names = extended_names
+    non_integer_fields = {"AXIS", "OUT", "ROLL_T", "PITCH_T"}
     values = {name: _parse_test_integer(fields[name]) for name in names
-              if name not in ("AXIS", "OUT")}
+              if name not in non_integer_fields}
     if values["LINK"] not in (0, 1) or values["TEST"] not in (0, 1) or \
-            values["FB"] not in (0, 1):
+            values["FB"] not in (0, 1) or values["DAMP"] not in (0, 1):
         raise ValueError("invalid test response boolean")
     if not 0 <= values["FLAGS"] <= 0xFF or not 0 <= values["SEQ"] <= 0xFFFF:
         raise ValueError("invalid test control range")
@@ -474,6 +506,11 @@ def parse_test_control_line(text: str) -> TestControlSnapshot:
         motor_output=_parse_test_vector(fields["OUT"], MOTOR_COUNT),
         frame_count=values["FRAMES"],
         complete_count=values["DONE"],
+        damping_diagnostic_available=damping_diagnostic_available,
+        attitude_damping_active=bool(values["DAMP"]),
+        damping_stable_ms=values["DAMP_MS"],
+        target_roll_deg=_parse_test_float(fields["ROLL_T"]),
+        target_pitch_deg=_parse_test_float(fields["PITCH_T"]),
     )
 
 

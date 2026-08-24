@@ -53,11 +53,15 @@ typedef struct
     uint32_t depth_age_ms;
     uint32_t frame_count;
     uint32_t complete_count;
+    uint32_t damping_stable_ms;                    // Reserved; always zero
+    float target_roll_deg;
+    float target_pitch_deg;
     uint16_t sequence;
     uint8_t flags;
     bool link_active;
     bool motor_test_active;
     bool feedback_valid;
+    bool attitude_damping_active;                  // Reserved; always false
     int16_t axis[4];
     int16_t motor_output[PID_AUV_CONTROL_MOTOR_COUNT];
 } service_control_diagnostic_snapshot_t;

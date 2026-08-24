@@ -13,6 +13,7 @@
 
 #include "jy901s_config.h"
 #include "service_test_config.h"
+#include "system_health.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -104,6 +105,7 @@ void jy901s_handler_thread(void *p_argument)
     uint32_t consecutive_errors = 0U;
     uint32_t next_deadline_ms = 0U;
     uint32_t timestamp_ms = 0U;
+    uint32_t retry_elapsed_ms = 0U;
 #ifdef JY901S_DEBUG_MODE
     uint32_t last_sample_debug_ms = 0U;
     uint32_t last_error_debug_ms = 0U;
@@ -134,10 +136,14 @@ void jy901s_handler_thread(void *p_argument)
 
     for (;;)
     {
+        system_health_mark(SYSTEM_TASK_JY901S,
+            SYSTEM_STAGE_SENSOR_INIT,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_INIT));
 #ifdef AT_TEST
         g_jy901s_thread_debug_bits = JY901S_THREAD_BIT_INIT_ENTERED;
 #endif
         status = jy901s_handler_inst(&handler_instance, p_input_arg);
+        system_health_heartbeat(SYSTEM_TASK_JY901S);
 #ifdef AT_TEST
         g_jy901s_thread_debug_bits |= JY901S_THREAD_BIT_INIT_RETURNED;
 #endif
@@ -157,8 +163,14 @@ void jy901s_handler_thread(void *p_argument)
                 last_error_debug_ms = timestamp_ms;
             }
 #endif
-            handler_instance.p_timebase_interface->pf_delay_ms(
-                JY901S_INIT_RETRY_MS);
+            for (retry_elapsed_ms = 0U;
+                 retry_elapsed_ms < JY901S_INIT_RETRY_MS;
+                 retry_elapsed_ms += SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS)
+            {
+                handler_instance.p_timebase_interface->pf_delay_ms(
+                    SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS);
+                system_health_heartbeat(SYSTEM_TASK_JY901S);
+            }
             continue;
         }
 
@@ -168,6 +180,9 @@ void jy901s_handler_thread(void *p_argument)
 
         for (;;)
         {
+            system_health_mark(SYSTEM_TASK_JY901S,
+                SYSTEM_STAGE_SENSOR_SAMPLE,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_SAMPLE));
 #ifdef AT_TEST
             g_jy901s_thread_debug_bits =
                 JY901S_THREAD_BIT_SAMPLE_ENTERED;
@@ -176,6 +191,9 @@ void jy901s_handler_thread(void *p_argument)
             driver_status = jy901s_driver_read_sample(
                 handler_instance.p_driver_instance,
                 &sample);
+            system_health_mark(SYSTEM_TASK_JY901S,
+                SYSTEM_STAGE_SENSOR_RETURN,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_RETURN));
 #ifdef AT_TEST
             g_jy901s_thread_debug_bits |=
                 JY901S_THREAD_BIT_SAMPLE_RETURNED;
@@ -196,6 +214,9 @@ void jy901s_handler_thread(void *p_argument)
                 consecutive_errors = 0U;
                 if (NULL != handler_instance.pf_data_update)
                 {
+                    system_health_mark(SYSTEM_TASK_JY901S,
+                        SYSTEM_STAGE_SENSOR_PUBLISH,
+                        SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_PUBLISH));
                     handler_instance.pf_data_update(
                         status,
                         &sample,
@@ -223,6 +244,9 @@ void jy901s_handler_thread(void *p_argument)
                 consecutive_errors++;
                 if (NULL != handler_instance.pf_data_update)
                 {
+                    system_health_mark(SYSTEM_TASK_JY901S,
+                        SYSTEM_STAGE_SENSOR_PUBLISH,
+                        SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_PUBLISH));
                     handler_instance.pf_data_update(status, NULL, 0U);
                 }
 #ifdef AT_TEST
@@ -266,6 +290,10 @@ void jy901s_handler_thread(void *p_argument)
                 JY901S_THREAD_BIT_SAMPLE_COMPLETE;
             g_jy901s_thread_debug_loop_count++;
 #endif
+            system_health_mark(SYSTEM_TASK_JY901S,
+                SYSTEM_STAGE_SENSOR_COMPLETE,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_SENSOR_COMPLETE));
+            system_health_heartbeat(SYSTEM_TASK_JY901S);
         }
 
 #ifdef AT_TEST
@@ -273,8 +301,14 @@ void jy901s_handler_thread(void *p_argument)
             JY901S_THREAD_BIT_RECOVERY_ENTERED;
 #endif
         jy901s_driver_deinit(handler_instance.p_driver_instance);
-        handler_instance.p_timebase_interface->pf_delay_ms(
-            JY901S_RECOVERY_RETRY_MS);
+        for (retry_elapsed_ms = 0U;
+             retry_elapsed_ms < JY901S_RECOVERY_RETRY_MS;
+             retry_elapsed_ms += SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS)
+        {
+            handler_instance.p_timebase_interface->pf_delay_ms(
+                SYSTEM_HEALTH_HEARTBEAT_INTERVAL_MS);
+            system_health_heartbeat(SYSTEM_TASK_JY901S);
+        }
 #ifdef AT_TEST
         g_jy901s_thread_debug_bits |=
             JY901S_THREAD_BIT_RECOVERY_RETURNED;

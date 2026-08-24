@@ -1053,7 +1053,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
             p_instance->calculation.thrust_compensation_gain;
     }
 
-    // pid_controller_calculate: 横滚角度环 → 输出期望横滚角速度
+    // Roll angle outer loop -> desired roll rate.
     p_instance->calculation.target_roll_rate_dps =
         pid_controller_calculate(
             &p_instance->pid.roll_angle,
@@ -1061,7 +1061,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
             p_feedback->roll_deg,
             p_instance->target.roll_deg,
             dt_s);
-    // pid_controller_calculate: 俯仰角度环 → 输出期望俯仰角速度
+    // Pitch angle outer loop -> desired pitch rate.
     p_instance->calculation.target_pitch_rate_dps =
         pid_controller_calculate(
             &p_instance->pid.pitch_angle,

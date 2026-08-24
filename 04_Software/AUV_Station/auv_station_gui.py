@@ -60,6 +60,7 @@ from auv_protocol import (
     TestI2cSnapshot,
     TestStageSnapshot,
     build_control_frame,
+    build_crash_query_command,
     build_motor_query_command,
     build_motor_set_command,
     build_motor_stop_command,
@@ -142,7 +143,7 @@ MOTOR_REQUEST_TIMEOUT_S = 2.0
 MOTOR_KEEPALIVE_PERIOD_S = 5.0
 SENSOR_REQUEST_TIMEOUT_S = 2.0
 TEST_REQUEST_TIMEOUT_S = 2.0
-TEST_QUERY_PERIOD_S = 2.0
+CRASH_REQUEST_TIMEOUT_S = 2.0
 DEFAULT_SERIAL_PORT = "COM4"
 DEFAULT_HOST = "192.168.3.7"
 DEFAULT_PORT = 8887
@@ -458,6 +459,10 @@ class AuvStationWindow(QMainWindow):
         self.sensor_response_received = False
         self.sensor_request_stage = None
         self.test_enabled = False
+        self.crash_query_requested = False
+        self.crash_pending = False
+        self.crash_pending_deadline = 0.0
+        self.crash_response_lines = []
         self.test_pending = False
         self.test_pending_deadline = 0.0
         self.next_test_query = 0.0
@@ -1005,9 +1010,13 @@ class AuvStationWindow(QMainWindow):
 
     def _set_test_enabled(self, enabled: bool) -> None:
         self.test_enabled = enabled
+        self.crash_query_requested = enabled
+        self.crash_pending = False
+        self.crash_pending_deadline = 0.0
+        self.crash_response_lines = []
         self.test_pending = False
         self.test_pending_deadline = 0.0
-        self.next_test_query = time.monotonic() if enabled else 0.0
+        self.next_test_query = float("inf") if enabled else 0.0
         self.test_control_snapshot = None
         self.test_i2c_snapshot = None
         self.test_uart_snapshot = None
@@ -1026,7 +1035,7 @@ class AuvStationWindow(QMainWindow):
         self.test_i2c_snapshot = None
         self.test_uart_snapshot = None
         self.test_at_snapshot = None
-        self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
+        self.next_test_query = float("inf")
         self.test_status.setText("TEST 失败")
         self.test_status.setToolTip(reason)
         self.log(f"TEST 查询失败：{reason}")
@@ -1127,6 +1136,7 @@ class AuvStationWindow(QMainWindow):
         ]
         return "|".join(names) if names else "UNKNOWN"
 
+    @staticmethod
     def _describe_at_test(snapshot: TestAtSnapshot) -> str:
         stages = (
             "AT 行已进入参数队列",
@@ -1262,11 +1272,19 @@ class AuvStationWindow(QMainWindow):
         self.test_status.setText("TEST 正常" if test_ok else "TEST 查看日志")
         self.test_status.setToolTip(
             f"{control_text}；{i2c_text}；{uart_text}；{at_text}")
+        damping_text = (
+            f"DAMP={int(control.attitude_damping_active)}，"
+            f"DAMP_MS={control.damping_stable_ms}，"
+            f"ROLL_T={control.target_roll_deg:.2f}，"
+            f"PITCH_T={control.target_pitch_deg:.2f}"
+            if control.damping_diagnostic_available
+            else "DAMP=UNAVAILABLE（旧固件）"
+        )
         self.log(
             f"TEST 控制：{control_text}；BITS=0x{control.bits:08X}，"
             f"FLAGS=0x{control.flags:02X}，AXIS={control.axis}，"
             f"OUT={control.motor_output}，FRAMES={control.frame_count}，"
-            f"DONE={control.complete_count}")
+            f"DONE={control.complete_count}，{damping_text}")
         self.log(
             f"TEST I2C：{i2c_text}；BITS=0x{i2c.bits:02X}，"
             f"LAST=0x{i2c.failure_bits:02X}，DONE={i2c.complete_count}，"
@@ -1296,7 +1314,47 @@ class AuvStationWindow(QMainWindow):
         self.test_i2c_snapshot = None
         self.test_uart_snapshot = None
         self.test_at_snapshot = None
-        self.next_test_query = time.monotonic() + TEST_QUERY_PERIOD_S
+        self.next_test_query = float("inf")
+
+    def _start_crash_query(self, now: float) -> None:
+        try:
+            self.transport.send(build_crash_query_command())
+        except Exception as exc:
+            self.crash_query_requested = False
+            self.next_test_query = now
+            self.log(f"复位留痕查询发送失败：{exc}")
+            return
+        self.crash_query_requested = False
+        self.crash_pending = True
+        self.crash_pending_deadline = now + CRASH_REQUEST_TIMEOUT_S
+        self.crash_response_lines = []
+        self.test_status.setText("TEST 读取复位留痕")
+
+    def _finish_crash_query(self, reason=None) -> None:
+        if reason is not None:
+            self.log(f"复位留痕查询失败：{reason}")
+        elif not self.crash_response_lines:
+            self.log("复位留痕查询未返回记录")
+        self.crash_pending = False
+        self.crash_pending_deadline = 0.0
+        self.crash_response_lines = []
+        if self.test_enabled:
+            self.next_test_query = time.monotonic()
+
+    def _handle_crash_at_line(self, line: str) -> bool:
+        if not self.crash_pending:
+            return False
+        if line.startswith(("+CRASH:", "+CRASHTASK:")):
+            self.crash_response_lines.append(line)
+            self.log(f"复位留痕：{line}")
+            return True
+        if line == "OK":
+            self._finish_crash_query()
+            return True
+        if line.startswith("ERROR:"):
+            self._finish_crash_query(line)
+            return True
+        return False
 
     def _handle_test_at_line(self, line: str) -> bool:
         if line.startswith("+PARAMDBG:"):
@@ -1369,18 +1427,26 @@ class AuvStationWindow(QMainWindow):
         return False
 
     def _test_tick(self, now: float) -> None:
+        if self.crash_pending:
+            if now >= self.crash_pending_deadline:
+                self._finish_crash_query("等待 AT 应答超时")
+            return
         if self.test_pending:
             if now >= self.test_pending_deadline:
                 self._test_request_failed("等待 AT 应答超时")
             return
-        if (not self.test_enabled or self.transport is None or
-                now < self.next_test_query):
+        if not self.test_enabled or self.transport is None:
             return
         if (self.firmware_active or
                 self.pending_parameter_request is not None or
                 self.parameter_requests or self.motor_test_active or
                 self.motor_pending_operation is not None or
                 self.sensor_pending):
+            return
+        if self.crash_query_requested:
+            self._start_crash_query(now)
+            return
+        if now < self.next_test_query:
             return
         self.transport.send(build_test_query_command())
         self.test_pending = True
@@ -1409,7 +1475,7 @@ class AuvStationWindow(QMainWindow):
         if self.sensor_pending:
             self.log("传感器查询失败：上一条查询尚未完成")
             return
-        if self.test_pending:
+        if self.crash_pending or self.test_pending:
             self.log("传感器查询失败：TEST 查询尚未完成")
             return
         try:
@@ -1542,7 +1608,7 @@ class AuvStationWindow(QMainWindow):
         if self.sensor_pending:
             self.log("电机测试失败：传感器查询尚未完成")
             return False
-        if self.test_pending:
+        if self.crash_pending or self.test_pending:
             self.log("电机测试失败：TEST 查询尚未完成")
             return False
         return True
@@ -1675,6 +1741,7 @@ class AuvStationWindow(QMainWindow):
                 self.pending_parameter_request is None and
                 not self.parameter_requests and
                 not self.sensor_pending and
+                not self.crash_pending and
                 not self.test_pending and
                 now >= self.next_motor_keepalive):
             self._send_motor_request(
@@ -1883,7 +1950,7 @@ class AuvStationWindow(QMainWindow):
         if self.sensor_pending:
             self.log("参数操作失败：传感器查询尚未完成")
             return False
-        if self.test_pending:
+        if self.crash_pending or self.test_pending:
             self.log("参数操作失败：TEST 查询尚未完成")
             return False
         return True
@@ -1984,6 +2051,8 @@ class AuvStationWindow(QMainWindow):
         self._at_line_received(event.text)
 
     def _at_line_received(self, line: str) -> None:
+        if self._handle_crash_at_line(line):
+            return
         if self._handle_test_at_line(line):
             return
         if self._handle_sensor_at_line(line):

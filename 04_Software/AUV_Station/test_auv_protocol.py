@@ -17,6 +17,7 @@ from auv_protocol import (
     TestI2cSnapshot,
     TestStageSnapshot,
     build_control_frame,
+    build_crash_query_command,
     build_motor_query_command,
     build_motor_set_command,
     build_motor_stop_command,
@@ -179,18 +180,34 @@ class ProtocolTests(unittest.TestCase):
             )
 
     def test_diagnostic_query_and_response(self):
+        self.assertEqual(build_crash_query_command(), b"AT+CRASH?\r\n")
         self.assertEqual(build_test_query_command(), b"AT+TEST?\r\n")
         control = parse_test_control_line(
             "+TESTCTRL:BITS=0x00001FFF,ERR=0,EXEC=0,AGE=3,SEQ=42,"
             "FLAGS=0x01,CMD_AGE=4,LINK=1,TEST=0,AXIS=1/-2/3/-4,"
             "FB=1,IMU_AGE=5,DEPTH_AGE=6,OUT=1/2/3/4/5/6/7/8,"
-            "FRAMES=100,DONE=90"
+            "FRAMES=100,DONE=90,DAMP=1,DAMP_MS=2000,"
+            "ROLL_T=3.3,PITCH_T=7.1"
         )
         self.assertEqual(control.axis, (1, -2, 3, -4))
         self.assertEqual(control.motor_output, (1, 2, 3, 4, 5, 6, 7, 8))
         self.assertTrue(control.link_active)
         self.assertEqual(control.complete_count, 90)
+        self.assertTrue(control.damping_diagnostic_available)
+        self.assertTrue(control.attitude_damping_active)
+        self.assertEqual(control.damping_stable_ms, 2000)
+        self.assertEqual(control.target_roll_deg, 3.3)
+        self.assertEqual(control.target_pitch_deg, 7.1)
         self.assertIsInstance(control, TestControlSnapshot)
+
+        legacy_control = parse_test_control_line(
+            "+TESTCTRL:BITS=0,ERR=0,EXEC=0,AGE=0,SEQ=1,FLAGS=0x01,"
+            "CMD_AGE=0,LINK=1,TEST=0,AXIS=0/0/0/0,FB=1,IMU_AGE=1,"
+            "DEPTH_AGE=1,OUT=0/0/0/0/0/0/0/0,FRAMES=1,DONE=1"
+        )
+        self.assertFalse(legacy_control.damping_diagnostic_available)
+        self.assertFalse(legacy_control.attitude_damping_active)
+        self.assertEqual(legacy_control.damping_stable_ms, 0)
 
         i2c = parse_test_i2c_line(
             "+TESTI2C:BITS=0x00,LAST_BITS=0x07,ERR=3,OP=4,HAL=1,"

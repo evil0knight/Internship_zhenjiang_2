@@ -27,6 +27,7 @@
 #include "service_control.h"
 #include "service_sensor.h"
 #include "stm32f4xx_hal.h"
+#include "system_health.h"
 
 #include <errno.h>
 #include <float.h>
@@ -59,6 +60,8 @@
 #define SERVICE_PARAMETER_COMMAND_PID_GET  "AT+PIDGET="
 #define SERVICE_PARAMETER_COMMAND_PID_GET_Q "AT+PIDGET?"
 #define SERVICE_PARAMETER_COMMAND_FWUPDATE "AT+FWUPDATE"
+#define SERVICE_PARAMETER_COMMAND_CRASH_Q  "AT+CRASH?"
+#define SERVICE_PARAMETER_COMMAND_CRASHCLR "AT+CRASHCLR"
 #define SERVICE_PARAMETER_COMMAND_HELP     "AT+HELP"
 #define SERVICE_PARAMETER_COMMAND_HELP_Q   "AT+HELP?"
 
@@ -152,6 +155,10 @@ static void service_parameter_handle_pid_get(
 static void service_parameter_handle_pid_get_all(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_fwupdate(
+    const service_uart_at_message_t *p_message);
+static void service_parameter_handle_crash_query(
+    const service_uart_at_message_t *p_message);
+static void service_parameter_handle_crash_clear(
     const service_uart_at_message_t *p_message);
 static void service_parameter_handle_help_query(
     const service_uart_at_message_t *p_message);
@@ -309,6 +316,16 @@ static const service_parameter_command_entry_t g_command_table[] =
         service_parameter_handle_fwupdate
     },
     {
+        SERVICE_PARAMETER_COMMAND_CRASH_Q,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_crash_query
+    },
+    {
+        SERVICE_PARAMETER_COMMAND_CRASHCLR,
+        SERVICE_PARAMETER_MATCH_EXACT,
+        service_parameter_handle_crash_clear
+    },
+    {
         SERVICE_PARAMETER_COMMAND_HELP,
         SERVICE_PARAMETER_MATCH_EXACT,
         service_parameter_handle_help_query
@@ -385,6 +402,9 @@ void service_parameter_thread(void *p_argument)
 #ifdef AT_TEST
         service_parameter_thread_debug_iteration_begin();
 #endif
+        system_health_mark(SYSTEM_TASK_PARAMETER,
+            SYSTEM_STAGE_PARAMETER_WAIT,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_PARAMETER_WAIT));
         queue_status = osMessageQueueGet(
             g_parameter_queue,
             &message,
@@ -396,6 +416,9 @@ void service_parameter_thread(void *p_argument)
 #endif
         if (osOK == queue_status)
         {
+            system_health_mark(SYSTEM_TASK_PARAMETER,
+                SYSTEM_STAGE_PARAMETER_DISPATCH,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_PARAMETER_DISPATCH));
 #ifdef AT_TEST
             service_parameter_thread_debug_mark(
                 PARAMETER_THREAD_BIT_MESSAGE_RECEIVED);
@@ -406,6 +429,9 @@ void service_parameter_thread(void *p_argument)
             }
 #endif
             service_parameter_process_message(&message);
+            system_health_mark(SYSTEM_TASK_PARAMETER,
+                SYSTEM_STAGE_PARAMETER_RESPONSE,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_PARAMETER_RESPONSE));
 #ifdef AT_TEST
             service_parameter_thread_debug_mark(
                 PARAMETER_THREAD_BIT_PROCESS_RETURNED);
@@ -413,6 +439,10 @@ void service_parameter_thread(void *p_argument)
         }
 
         service_parameter_check_motor_timeout();
+        system_health_mark(SYSTEM_TASK_PARAMETER,
+            SYSTEM_STAGE_PARAMETER_COMPLETE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_PARAMETER_COMPLETE));
+        system_health_heartbeat(SYSTEM_TASK_PARAMETER);
 #ifdef AT_TEST
         service_parameter_thread_debug_mark(
             PARAMETER_THREAD_BIT_TIMEOUT_CHECK_RETURNED);
@@ -452,6 +482,9 @@ void service_parameter_process_message(
             &g_command_table[index],
             p_message->data))
         {
+            system_health_mark(SYSTEM_TASK_PARAMETER,
+                SYSTEM_STAGE_PARAMETER_HANDLER,
+                SYSTEM_TRACE_STAGE(SYSTEM_STAGE_PARAMETER_HANDLER));
 #ifdef AT_TEST
             if (0 != strcmp(
                     p_message->data,
@@ -754,7 +787,8 @@ static void service_parameter_handle_test_query(
         "+TESTCTRL:BITS=0x%08lX,ERR=%lu,EXEC=%lu,AGE=%lu,"
         "SEQ=%u,FLAGS=0x%02X,CMD_AGE=%lu,LINK=%u,TEST=%u,"
         "AXIS=%d/%d/%d/%d,FB=%u,IMU_AGE=%lu,DEPTH_AGE=%lu,"
-        "OUT=%d/%d/%d/%d/%d/%d/%d/%d,FRAMES=%lu,DONE=%lu\r\n",
+        "OUT=%d/%d/%d/%d/%d/%d/%d/%d,FRAMES=%lu,DONE=%lu,"
+        "DAMP=%u,DAMP_MS=%lu,ROLL_T=%.7g,PITCH_T=%.7g\r\n",
         (unsigned long)control.bits,
         (unsigned long)control.error,
         (unsigned long)control.execute_status,
@@ -780,7 +814,11 @@ static void service_parameter_handle_test_query(
         (int)control.motor_output[6],
         (int)control.motor_output[7],
         (unsigned long)control.frame_count,
-        (unsigned long)control.complete_count);
+        (unsigned long)control.complete_count,
+        control.attitude_damping_active ? 1U : 0U,
+        (unsigned long)control.damping_stable_ms,
+        (double)control.target_roll_deg,
+        (double)control.target_pitch_deg);
     service_test_handler_debug_mark(
         TEST_HANDLER_BIT_CONTROL_FORMATTED,
         osThreadGetStackSpace(osThreadGetId()));
@@ -1128,6 +1166,73 @@ static void service_parameter_handle_fwupdate(
 }
 
 /**
+ * @brief Return the retained record from the preceding boot.
+ * @param[in] p_message Complete CRASH query message.
+ * @return None.
+ */
+static void service_parameter_handle_crash_query(
+    const service_uart_at_message_t * const p_message)
+{
+    system_health_record_t record = {0};
+    uint32_t index = 0U;
+    int text_length = 0;
+
+    (void)p_message;
+    if (!system_health_get_last_record(&record))
+    {
+        (void)service_uart_send_text("+CRASH:NONE\r\nOK\r\n");
+        return;
+    }
+
+    text_length = snprintf(g_parameter_response,
+        sizeof(g_parameter_response),
+        "+CRASH:VER=%lu,CHECK=0x%08lX,RESET=0x%08lX,"
+        "FAILED=%lu,TICK=%lu\r\n",
+        (unsigned long)record.version,
+        (unsigned long)record.checksum,
+        (unsigned long)record.reset_reason,
+        (unsigned long)record.failed_task,
+        (unsigned long)record.failure_tick);
+    if ((0 >= text_length) ||
+        ((int)sizeof(g_parameter_response) <= text_length) ||
+        !service_uart_send_text(g_parameter_response))
+    {
+        return;
+    }
+
+    for (index = 0U; index < SYSTEM_TASK_COUNT; index++)
+    {
+        text_length = snprintf(g_parameter_response,
+            sizeof(g_parameter_response),
+            "+CRASHTASK:%lu,TRACE=0x%08lX,STAGE=%lu,HB=%lu\r\n",
+            (unsigned long)index,
+            (unsigned long)record.tasks[index].trace_bits,
+            (unsigned long)record.tasks[index].last_stage,
+            (unsigned long)record.tasks[index].heartbeat);
+        if ((0 >= text_length) ||
+            ((int)sizeof(g_parameter_response) <= text_length) ||
+            !service_uart_send_text(g_parameter_response))
+        {
+            return;
+        }
+    }
+    (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+}
+
+/**
+ * @brief Clear the queryable record from the preceding boot.
+ * @param[in] p_message Complete CRASHCLR command message.
+ * @return None.
+ */
+static void service_parameter_handle_crash_clear(
+    const service_uart_at_message_t * const p_message)
+{
+    (void)p_message;
+    system_health_clear_last_record();
+    (void)service_uart_send_text(SERVICE_PARAMETER_RESPONSE_OK);
+}
+
+/**
  * @brief Return the supported AT command list.
  *        返回支持的 AT 命令列表。
  * @param[in] p_message Complete AT command message.
@@ -1149,6 +1254,7 @@ static void service_parameter_handle_help_query(
         "\r\nAT+TEST?,"
 #endif
         "\r\nAT+FWUPDATE,"
+        "\r\nAT+CRASH?,\r\nAT+CRASHCLR,"
         "\r\nAT+HELP,\r\nAT+HELP?\r\nOK\r\n");
 }
 

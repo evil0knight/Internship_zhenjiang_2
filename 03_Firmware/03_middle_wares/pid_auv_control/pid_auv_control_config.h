@@ -50,12 +50,12 @@
 #define PID_AUV_CONTROL_MIN_DT_S      0.001F                // 最小控制周期
 #define PID_AUV_CONTROL_MAX_DT_S      0.020F                // 最大控制周期
 #define PID_AUV_CONTROL_LEVEL_ROLL_DEG  3.3F                // 固定横滚目标
-#define PID_AUV_CONTROL_LEVEL_PITCH_DEG 5.0F                // 固定俯仰目标
+#define PID_AUV_CONTROL_LEVEL_PITCH_DEG 7.1F                // 固定俯仰目标
 
 //**************** Surface Effect Compensation 水面效应补偿 *************//
 
 #define PID_AUV_CONTROL_PROPELLER_DIAMETER_M                0.065F
-#define PID_AUV_CONTROL_SURFACE_EFFECT_CRITICAL_DEPTH_RATIO  1.8F
+#define PID_AUV_CONTROL_SURFACE_EFFECT_CRITICAL_DEPTH_RATIO  0.9F
 #define PID_AUV_CONTROL_MINIMUM_THRUST_EFFICIENCY            0.20F
 #define PID_AUV_CONTROL_PROPELLER_DEPTH_OFFSET_M              0.0F
 
@@ -90,9 +90,9 @@
 
 #define PID_AUV_CONTROL_DEPTH_POSITION_KP          4.0F // 比例系数
 #define PID_AUV_CONTROL_DEPTH_POSITION_KI          0.04F // 积分系数
-#define PID_AUV_CONTROL_DEPTH_POSITION_KD          0.0F // 微分系数
+#define PID_AUV_CONTROL_DEPTH_POSITION_KD          1.0F // 微分系数
 #define PID_AUV_CONTROL_DEPTH_POSITION_MAX_OUTPUT  0.8F // 速度输出限幅
-#define PID_AUV_CONTROL_DEPTH_POSITION_INT_LIMIT   0.2F // 积分输出限幅
+#define PID_AUV_CONTROL_DEPTH_POSITION_INT_LIMIT   0.1F // 积分输出限幅
 #define PID_AUV_CONTROL_DEPTH_POSITION_IMPROVEMENTS              \
     (PID_CONTROLLER_INTEGRAL_LIMIT |                             \
      PID_CONTROLLER_TRAPEZOID_INTEGRAL) // 改进功能

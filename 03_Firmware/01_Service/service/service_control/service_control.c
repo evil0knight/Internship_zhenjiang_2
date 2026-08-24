@@ -15,6 +15,7 @@
 #include "bsp_adapter_port_motor.h"
 #include "service_sensor.h"
 #include "service_test_config.h"
+#include "system_health.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -273,6 +274,14 @@ bool service_control_diagnostic_snapshot_get(
     p_snapshot->link_active = g_control_debug_link_active;
     p_snapshot->motor_test_active = g_motor_test_active;
     p_snapshot->feedback_valid = g_control_debug_feedback_valid;
+    if ((NULL != g_p_control_instance) &&
+        g_p_control_instance->initialized)
+    {
+        p_snapshot->target_roll_deg =
+            g_p_control_instance->target.roll_deg;
+        p_snapshot->target_pitch_deg =
+            g_p_control_instance->target.pitch_deg;
+    }
     p_snapshot->axis[0] = g_control_debug_command.lx;
     p_snapshot->axis[1] = g_control_debug_command.ly;
     p_snapshot->axis[2] = g_control_debug_command.rx;
@@ -340,9 +349,15 @@ void service_control_thread(void *p_argument)
 #ifdef AT_TEST
         service_control_debug_heartbeat();
 #endif
+        system_health_mark(SYSTEM_TASK_CONTROL,
+            SYSTEM_STAGE_CONTROL_ESTIMATE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_CONTROL_ESTIMATE));
         (void)service_control_estimator_update();
 
         // ----- ① 尝试取最新控制指令（非阻塞，无新帧则跳过） -----
+        system_health_mark(SYSTEM_TASK_CONTROL,
+            SYSTEM_STAGE_CONTROL_COMMAND,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_CONTROL_COMMAND));
         if (osOK == osMessageQueueGet(
             p_input_arg->control_mailbox,
             &received_command,
@@ -410,6 +425,9 @@ void service_control_thread(void *p_argument)
                         CONTROL_LINK_BIT_MOTOR_TEST_CLEAR);
                 }
 #endif
+                system_health_mark(SYSTEM_TASK_CONTROL,
+                    SYSTEM_STAGE_CONTROL_PID,
+                    SYSTEM_TRACE_STAGE(SYSTEM_STAGE_CONTROL_PID));
                 status = pid_auv_control_execute(
                     p_input_arg->p_control_instance,
                     &control_command,
@@ -438,6 +456,10 @@ void service_control_thread(void *p_argument)
         }
 
         // ----- ⑤ 严格节拍：绝对时间递增，防累计漂移 -----
+        system_health_mark(SYSTEM_TASK_CONTROL,
+            SYSTEM_STAGE_CONTROL_COMPLETE,
+            SYSTEM_TRACE_STAGE(SYSTEM_STAGE_CONTROL_COMPLETE));
+        system_health_heartbeat(SYSTEM_TASK_CONTROL);
         next_tick += SERVICE_CONTROL_PERIOD_MS;      // 1ms步进
         (void)osDelayUntil(next_tick);               // 等待至绝对tick
     }
@@ -630,6 +652,9 @@ static bool service_control_motor_write(
     motor_status_t status = MOTOR_ERROR;
 
     (void)p_context;
+    system_health_mark(SYSTEM_TASK_CONTROL,
+        SYSTEM_STAGE_CONTROL_MOTOR,
+        SYSTEM_TRACE_STAGE(SYSTEM_STAGE_CONTROL_MOTOR));
     if (PID_AUV_CONTROL_MOTOR_COUNT <= motor_index)
     {
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST

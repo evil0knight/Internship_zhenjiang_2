@@ -157,6 +157,13 @@ static void pid_controller_error_handle(
     pid_controller_t * const p_pid,
     const pid_controller_config_t * const p_config)
 {
+    if (0.0F == p_config->max_output)
+    {
+        p_pid->error_handler.count = 0U;
+        p_pid->error_handler.type = PID_CONTROLLER_ERROR_NONE;
+        return;
+    }
+
     // pid_controller_abs: 取输出和目标值的绝对值
     // 不检测堵转的场景: 输出几乎为零(系统静止), 目标值本身接近零
     if ((pid_controller_abs(p_pid->output) <
@@ -193,7 +200,7 @@ static void pid_controller_error_handle(
 /**
  * @brief 检查单环 PID 配置是否合法
  *
- * 校验项：所有浮点参数有效、Kp/Ki/Kd 非负、max_output 为正、
+ * 校验项：所有浮点参数有效、Kp/Ki/Kd 和 max_output 非负、
  * improvements 掩码仅含有效位、启用积分限幅时 integral_limit 必须为正、
  * 启用变速积分时 coefficient_a 必须为正。
  *
@@ -234,7 +241,7 @@ bool pid_controller_config_is_valid(
     }
 
     if ((0.0F > p_config->kp) || (0.0F > p_config->ki) ||
-        (0.0F > p_config->kd) || (0.0F >= p_config->max_output) ||
+        (0.0F > p_config->kd) || (0.0F > p_config->max_output) ||
         (0.0F > p_config->dead_band) ||
         (0.0F > p_config->integral_limit) ||
         (0.0F > p_config->coefficient_a) ||

@@ -28,6 +28,7 @@
 #include "service_parameter.h"
 #include "service_sensor.h"
 #include "service_uart_parse.h"
+#include "system_health.h"
 #include "user_task_reso_config.h"
 
 #include "cmsis_os2.h"
@@ -180,6 +181,7 @@ static void user_task_init_function(void *p_argument)
     osMessageQueueId_t uart_parameter_queue = NULL;
 
     (void)p_argument;
+    system_health_boot_capture();
     osDelay(USER_INIT_DELAY_MS);
 
     if (USER_OS_RESOURCES_OK != user_os_resources_init())

@@ -13,6 +13,7 @@
 #include "depth_estimator.h"
 #include "attitude_math.h"
 #include "pid_auv_control.h"
+#include "pid_auv_control_config.h"
 #include "pid_controller.h"
 #include "thruster_mixer.h"
 
@@ -268,6 +269,30 @@ static void test_pid_deadband_reset_and_error_handle(void)
     assert(PID_CONTROLLER_ERROR_NONE == pid.error_handler.type);
     assert(!pid.initialized);
     assert(pid_controller_config_is_valid(&config));
+}
+
+/** Verify that zero max output safely disables one PID loop. */
+static void test_pid_zero_max_output(void)
+{
+    pid_controller_config_t config = test_pid_config();
+    pid_controller_t pid = {0};
+    uint32_t index = 0U;
+
+    config.max_output = 0.0F;
+    config.improvements = PID_CONTROLLER_ERROR_HANDLE;
+    assert(pid_controller_config_is_valid(&config));
+    pid_controller_init(&pid);
+    for (index = 0U;
+         index <= PID_CONTROLLER_BLOCKED_COUNT_LIMIT;
+         index++)
+    {
+        assert(0.0F == pid_controller_calculate(
+            &pid, &config, 0.0F, 100.0F, 0.1F));
+    }
+    assert(PID_CONTROLLER_ERROR_NONE == pid.error_handler.type);
+
+    config.max_output = -0.1F;
+    assert(!pid_controller_config_is_valid(&config));
 }
 
 /** @brief 验证执行器饱和反馈对 PID 积分的处理 */
@@ -707,6 +732,10 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
     pid_auv_control_t negative_depth_control = {0};
     pid_auv_control_t manual_control = {0};
     int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
+    const float critical_depth_m =
+        PID_AUV_CONTROL_PROPELLER_DIAMETER_M *
+        PID_AUV_CONTROL_SURFACE_EFFECT_CRITICAL_DEPTH_RATIO;
+    const float half_critical_depth_m = critical_depth_m * 0.5F;
     float deep_heave = 0.0F;
 
     test_control_fixture(&feedback, &command);
@@ -733,8 +762,9 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
         5.0F,
         0.0001F));
 
-    feedback.estimated_depth_m = 0.0585F;
-    command.depth_setpoint = 1059;
+    feedback.estimated_depth_m = half_critical_depth_m;
+    command.depth_setpoint = (int32_t)(
+        (1.0F + half_critical_depth_m) * 1000.0F + 0.5F);
     assert(PID_AUV_CONTROL_OK ==
            pid_auv_control_init(&half_depth_control, NULL));
     assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
@@ -749,8 +779,9 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
         2.5F,
         0.0001F));
 
-    feedback.estimated_depth_m = 0.117F;
-    command.depth_setpoint = 1117;
+    feedback.estimated_depth_m = critical_depth_m;
+    command.depth_setpoint = (int32_t)(
+        (1.0F + critical_depth_m) * 1000.0F + 0.5F);
     assert(PID_AUV_CONTROL_OK ==
            pid_auv_control_init(&critical_depth_control, NULL));
     assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
@@ -977,6 +1008,33 @@ static void test_attitude_angle_deadband(void)
 }
 
 /** @brief 验证姿态目标角速度变化率限制及复位 */
+/** Verify centered sticks never bypass the roll/pitch angle loops. */
+static void test_attitude_angle_loops_remain_active(void)
+{
+    pid_auv_control_feedback_t feedback = {0};
+    pid_auv_control_command_t command = {0};
+    pid_auv_control_config_t config = {0};
+    pid_auv_control_t control = {0};
+    int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
+
+    test_control_fixture(&feedback, &command);
+    feedback.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG + 3.0F;
+    feedback.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG - 4.0F;
+    test_control_config_without_attitude_slew(&config);
+    config.pid.pitch_angle.kd = 0.0F;
+
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_init(&control, &config));
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
+        &control, &feedback, &command, PID_AUV_CONTROL_PERIOD_S, output));
+    assert(0.0F > control.calculation.target_roll_rate_dps);
+    assert(0.0F < control.calculation.target_pitch_rate_dps);
+
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
+        &control, &feedback, &command, PID_AUV_CONTROL_PERIOD_S, output));
+    assert(0.0F > control.calculation.target_roll_rate_dps);
+    assert(0.0F < control.calculation.target_pitch_rate_dps);
+}
+
 static void test_attitude_rate_target_slew(void)
 {
     pid_auv_control_feedback_t feedback = {0};
@@ -1429,6 +1487,12 @@ static void test_pid_runtime_configuration(void)
     assert(PID_AUV_CONTROL_OK == pid_auv_control_get_pid_config(
         &control, PID_AUV_LOOP_YAW_RATE, &readback));
     assert(test_float_near(readback.kp, 3.25F, 0.0001F));
+    config.max_output = 0.0F;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_set_pid_config(
+        &control, PID_AUV_LOOP_YAW_RATE, &config));
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_get_pid_config(
+        &control, PID_AUV_LOOP_YAW_RATE, &readback));
+    assert(0.0F == readback.max_output);
     control.pid.yaw_rate.integral_output = 10.0F;
     assert(PID_AUV_CONTROL_OK == pid_auv_control_reset_pid(
         &control, PID_AUV_LOOP_YAW_RATE));
@@ -1451,6 +1515,7 @@ int main(void)
     test_pid_integral_and_output_limits();
     test_pid_derivative_and_filters();
     test_pid_deadband_reset_and_error_handle();
+    test_pid_zero_max_output();
     test_pid_saturation_feedback();
     test_control_default_config();
     test_depth_estimator_new_sample_gate();
@@ -1460,6 +1525,7 @@ int main(void)
     test_yaw_motor_staging_mixer();
     test_pure_control_target_capture_and_yaw_wrap();
     test_attitude_angle_deadband();
+    test_attitude_angle_loops_remain_active();
     test_attitude_rate_target_slew();
     test_yaw_release_brake_and_hold();
     test_pure_control_manual_and_stop_states();
