@@ -81,7 +81,7 @@ start_auv_station.bat
 
 ```text
 LX=0, LY=1, RX=2, RY=3
-invert LY=true, invert RY=true
+invert LX=true, invert LY=true, invert RY=true
 ```
 
 按键默认编号：

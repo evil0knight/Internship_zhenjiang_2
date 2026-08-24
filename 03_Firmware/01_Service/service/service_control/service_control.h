@@ -53,9 +53,16 @@ typedef struct
     uint32_t depth_age_ms;
     uint32_t frame_count;
     uint32_t complete_count;
+    uint32_t disconnect_count;
+    uint32_t disconnect_link_count;
+    uint32_t disconnect_state_count;
+    uint32_t disconnect_feedback_count;
+    uint32_t disconnect_motor_count;
+    uint32_t disconnect_parameter_count;
     uint32_t damping_stable_ms;                    // Reserved; always zero
     float target_roll_deg;
     float target_pitch_deg;
+    float target_yaw_deg;
     uint16_t sequence;
     uint8_t flags;
     bool link_active;

@@ -41,6 +41,11 @@ static bool pid_auv_control_feedback_is_fresh(
     const pid_auv_control_feedback_t *p_feedback,
     const pid_auv_control_config_t *p_config,
     uint32_t now_ms);
+static bool pid_auv_control_feedback_cache_apply(
+    pid_auv_control_t *p_instance,
+    const pid_auv_control_feedback_t *p_feedback,
+    uint32_t now_ms,
+    pid_auv_control_feedback_t *p_effective_feedback);
 static bool pid_auv_control_command_is_valid(
     const pid_auv_control_command_t *p_command);
 static bool pid_auv_control_config_is_valid(
@@ -290,6 +295,56 @@ static bool pid_auv_control_feedback_is_fresh(
              p_config->imu_timeout_ms) &&
             ((now_ms - p_feedback->depth_timestamp_ms) <=
              p_config->depth_timeout_ms));
+}
+
+/**
+ * @brief Uses the last complete feedback sample during a bounded I2C outage.
+ *        Fresh complete feedback replaces the cache immediately.
+ */
+static bool pid_auv_control_feedback_cache_apply(
+    pid_auv_control_t * const p_instance,
+    const pid_auv_control_feedback_t * const p_feedback,
+    const uint32_t now_ms,
+    pid_auv_control_feedback_t * const p_effective_feedback)
+{
+    const pid_auv_control_feedback_t *p_last_feedback = NULL;
+
+    if ((NULL == p_instance) || (NULL == p_feedback) ||
+        (NULL == p_effective_feedback))
+    {
+        return false;
+    }
+
+    if (pid_auv_control_feedback_is_fresh(
+            p_feedback, &p_instance->config, now_ms))
+    {
+        p_instance->history.last_valid_feedback = *p_feedback;
+        p_instance->history.last_valid_feedback_available = true;
+        p_instance->history.sensor_loss_active = false;
+        *p_effective_feedback = *p_feedback;
+        return true;
+    }
+
+    if (!p_instance->history.last_valid_feedback_available)
+    {
+        return false;
+    }
+    if (!p_instance->history.sensor_loss_active)
+    {
+        p_instance->history.sensor_loss_start_ms = now_ms;
+        p_instance->history.sensor_loss_active = true;
+    }
+    if ((now_ms - p_instance->history.sensor_loss_start_ms) >=
+        PID_AUV_CONTROL_SENSOR_LOSS_GRACE_MS)
+    {
+        return false;
+    }
+
+    p_last_feedback = &p_instance->history.last_valid_feedback;
+    *p_effective_feedback = *p_last_feedback;
+    p_effective_feedback->imu_timestamp_ms = now_ms;
+    p_effective_feedback->depth_timestamp_ms = now_ms;
+    return true;
 }
 
 /**
@@ -810,7 +865,6 @@ static void pid_auv_control_reset_preserve_target(
 {
     pid_auv_control_target_t target = {0};
     pid_auv_control_history_t history = {0};
-    bool armed = false;
 
     if ((NULL == p_instance) || !p_instance->initialized)
     {
@@ -819,14 +873,12 @@ static void pid_auv_control_reset_preserve_target(
 
     target = p_instance->target;
     history = p_instance->history;
-    armed = p_instance->armed;
     pid_auv_control_reset(p_instance);
     p_instance->target = target;
     p_instance->history.yaw_episode_start_motor =
         history.yaw_episode_start_motor;
     p_instance->history.yaw_next_start_motor =
         history.yaw_next_start_motor;
-    p_instance->armed = armed;
 }
 
 static void pid_auv_control_stop_preserve_target(
@@ -910,7 +962,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
     if ((0U == (p_command->flags & PID_AUV_CONTROL_FLAG_ARMED)) ||
         (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_ESTOP)))
     {
-        pid_auv_control_reset(p_instance); // 复位9环PID、深度估算器、控制目标
+        pid_auv_control_reset_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_STATE;
     }
     // pid_auv_control_feedback_is_valid: 校验IMU和深度数据有效性
@@ -1202,7 +1254,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
             &euler_rate_target,
             &body_rate_target))
     {
-        pid_auv_control_reset(p_instance);
+        pid_auv_control_reset_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_PARAMETER;
     }
     p_instance->calculation.target_body_p_dps = body_rate_target.x_dps;
@@ -1251,7 +1303,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
             p_motor_output,
             &p_instance->calculation.mixer_feedback))
     {
-        pid_auv_control_reset(p_instance); // 混控失败，复位系统
+        pid_auv_control_reset_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_PARAMETER;
     }
 
@@ -1328,7 +1380,7 @@ pid_auv_control_status_t pid_auv_control_register(
 }
 
 /**
- * @brief 停止整个 AUV 控制系统：调用全停回调停止全部推进器并复位状态
+ * @brief 停止整个 AUV 控制系统：调用全停回调并复位运行状态，保留控制目标
  * @param[in,out] p_instance AUV 控制系统实例
  */
 void pid_auv_control_stop(pid_auv_control_t * const p_instance)
@@ -1343,7 +1395,7 @@ void pid_auv_control_stop(pid_auv_control_t * const p_instance)
         p_instance->interface.pf_motor_stop_all(
             p_instance->interface.p_context);
     }
-    pid_auv_control_reset(p_instance);
+    pid_auv_control_reset_preserve_target(p_instance);
 }
 
 /**
@@ -1393,7 +1445,7 @@ static pid_auv_control_status_t pid_auv_control_write_motors(
                 (uint8_t)index,
                 p_output[index]))
         {
-            pid_auv_control_stop(p_instance);
+            pid_auv_control_stop_preserve_target(p_instance);
             return PID_AUV_CONTROL_ERROR_MOTOR;
         }
     }
@@ -1441,19 +1493,17 @@ pid_auv_control_status_t pid_auv_control_execute(
         ((now_ms - p_command->timestamp_ms) >
          p_instance->config.command_timeout_ms))
     {
-        pid_auv_control_stop(p_instance); // 全停推进器并复位系统
+        pid_auv_control_stop_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_STATE;
     }
 
-    // pf_feedback_read: 从传感器读取IMU和深度数据
-    // pid_auv_control_feedback_is_fresh: 校验传感器数据未超时
+    // Read live sensor feedback, then use the last complete sample during
+    // the bounded I2C sensor-loss window.
     if (!p_instance->interface.pf_feedback_read(
             p_instance->interface.p_context,
             &feedback) ||
-        !pid_auv_control_feedback_is_fresh(
-            &feedback,
-            &p_instance->config,
-            now_ms))
+        !pid_auv_control_feedback_cache_apply(
+            p_instance, &feedback, now_ms, &feedback))
     {
         pid_auv_control_stop_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_FEEDBACK;
@@ -1487,7 +1537,7 @@ pid_auv_control_status_t pid_auv_control_execute(
         }
         else
         {
-            pid_auv_control_stop(p_instance); // 其他计算异常，完整复位
+            pid_auv_control_stop_preserve_target(p_instance);
         }
         return status;
     }

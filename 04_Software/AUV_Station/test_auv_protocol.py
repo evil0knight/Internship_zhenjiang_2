@@ -187,17 +187,25 @@ class ProtocolTests(unittest.TestCase):
             "FLAGS=0x01,CMD_AGE=4,LINK=1,TEST=0,AXIS=1/-2/3/-4,"
             "FB=1,IMU_AGE=5,DEPTH_AGE=6,OUT=1/2/3/4/5/6/7/8,"
             "FRAMES=100,DONE=90,DAMP=1,DAMP_MS=2000,"
-            "ROLL_T=3.3,PITCH_T=7.1"
+            "ROLL_T=3.3,PITCH_T=7.1,YAW_T=12.5,DROP=10,DLINK=1,DSTATE=2,"
+            "DFB=3,DMOTOR=4,DPARAM=0"
         )
         self.assertEqual(control.axis, (1, -2, 3, -4))
         self.assertEqual(control.motor_output, (1, 2, 3, 4, 5, 6, 7, 8))
         self.assertTrue(control.link_active)
         self.assertEqual(control.complete_count, 90)
+        self.assertEqual(control.disconnect_count, 10)
+        self.assertEqual(control.disconnect_link_count, 1)
+        self.assertEqual(control.disconnect_state_count, 2)
+        self.assertEqual(control.disconnect_feedback_count, 3)
+        self.assertEqual(control.disconnect_motor_count, 4)
+        self.assertEqual(control.disconnect_parameter_count, 0)
         self.assertTrue(control.damping_diagnostic_available)
         self.assertTrue(control.attitude_damping_active)
         self.assertEqual(control.damping_stable_ms, 2000)
         self.assertEqual(control.target_roll_deg, 3.3)
         self.assertEqual(control.target_pitch_deg, 7.1)
+        self.assertEqual(control.target_yaw_deg, 12.5)
         self.assertIsInstance(control, TestControlSnapshot)
 
         legacy_control = parse_test_control_line(
@@ -208,6 +216,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertFalse(legacy_control.damping_diagnostic_available)
         self.assertFalse(legacy_control.attitude_damping_active)
         self.assertEqual(legacy_control.damping_stable_ms, 0)
+        self.assertEqual(legacy_control.disconnect_count, 0)
+        self.assertEqual(legacy_control.disconnect_link_count, 0)
+        self.assertEqual(legacy_control.target_yaw_deg, 0.0)
 
         i2c = parse_test_i2c_line(
             "+TESTI2C:BITS=0x00,LAST_BITS=0x07,ERR=3,OP=4,HAL=1,"

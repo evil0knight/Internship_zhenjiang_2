@@ -248,6 +248,10 @@ typedef struct
     uint8_t yaw_episode_start_motor; // 本轮偏航起始电机，0~3
     uint8_t yaw_next_start_motor; // 下一轮偏航起始电机，0~3
     bool yaw_braking;             // 偏航制动状态
+    pid_auv_control_feedback_t last_valid_feedback;
+    uint32_t sensor_loss_start_ms;
+    bool last_valid_feedback_available;
+    bool sensor_loss_active;
 } pid_auv_control_history_t; // 整个 AUV 控制系统的历史状态
 
 typedef struct

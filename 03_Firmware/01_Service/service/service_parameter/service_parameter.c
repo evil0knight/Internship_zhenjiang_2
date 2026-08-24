@@ -222,7 +222,7 @@ static bool g_motor_command_is_active = false;
 static uint32_t g_last_motor_command_ms = 0U;
 static char g_parameter_response[SERVICE_PARAMETER_RESPONSE_SIZE] = {0};
 #ifdef AT_TEST
-static char g_test_response[400] = {0};
+static char g_test_response[512] = {0};
 #endif
 
 static const service_parameter_pid_loop_entry_t g_pid_loop_table[] =
@@ -788,7 +788,8 @@ static void service_parameter_handle_test_query(
         "SEQ=%u,FLAGS=0x%02X,CMD_AGE=%lu,LINK=%u,TEST=%u,"
         "AXIS=%d/%d/%d/%d,FB=%u,IMU_AGE=%lu,DEPTH_AGE=%lu,"
         "OUT=%d/%d/%d/%d/%d/%d/%d/%d,FRAMES=%lu,DONE=%lu,"
-        "DAMP=%u,DAMP_MS=%lu,ROLL_T=%.7g,PITCH_T=%.7g\r\n",
+        "DAMP=%u,DAMP_MS=%lu,ROLL_T=%.7g,PITCH_T=%.7g,YAW_T=%.7g,DROP=%lu,"
+        "DLINK=%lu,DSTATE=%lu,DFB=%lu,DMOTOR=%lu,DPARAM=%lu\r\n",
         (unsigned long)control.bits,
         (unsigned long)control.error,
         (unsigned long)control.execute_status,
@@ -818,7 +819,14 @@ static void service_parameter_handle_test_query(
         control.attitude_damping_active ? 1U : 0U,
         (unsigned long)control.damping_stable_ms,
         (double)control.target_roll_deg,
-        (double)control.target_pitch_deg);
+        (double)control.target_pitch_deg,
+        (double)control.target_yaw_deg,
+        (unsigned long)control.disconnect_count,
+        (unsigned long)control.disconnect_link_count,
+        (unsigned long)control.disconnect_state_count,
+        (unsigned long)control.disconnect_feedback_count,
+        (unsigned long)control.disconnect_motor_count,
+        (unsigned long)control.disconnect_parameter_count);
     service_test_handler_debug_mark(
         TEST_HANDLER_BIT_CONTROL_FORMATTED,
         osThreadGetStackSpace(osThreadGetId()));

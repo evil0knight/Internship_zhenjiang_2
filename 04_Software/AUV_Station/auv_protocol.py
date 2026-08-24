@@ -122,11 +122,18 @@ class TestControlSnapshot:
     motor_output: tuple[int, ...]
     frame_count: int
     complete_count: int
+    disconnect_count: int
+    disconnect_link_count: int
+    disconnect_state_count: int
+    disconnect_feedback_count: int
+    disconnect_motor_count: int
+    disconnect_parameter_count: int
     damping_diagnostic_available: bool
     attitude_damping_active: bool
     damping_stable_ms: int
     target_roll_deg: float
     target_pitch_deg: float
+    target_yaw_deg: float
 
 
 @dataclass(frozen=True)
@@ -471,17 +478,45 @@ def parse_test_control_line(text: str) -> TestControlSnapshot:
         "OUT", "FRAMES", "DONE",
     )
     extended_names = base_names + ("DAMP", "DAMP_MS", "ROLL_T", "PITCH_T")
+    latest_names = extended_names + ("DROP",)
+    counted_names = latest_names + (
+        "DLINK", "DSTATE", "DFB", "DMOTOR", "DPARAM")
+    yaw_extended_names = extended_names + ("YAW_T",)
+    yaw_latest_names = yaw_extended_names + ("DROP",)
+    yaw_counted_names = yaw_latest_names + (
+        "DLINK", "DSTATE", "DFB", "DMOTOR", "DPARAM")
     if not text.startswith(prefix):
         raise ValueError("not a test response")
     part_count = len(text[len(prefix):].split(","))
-    names = base_names if part_count == len(base_names) else extended_names
+    if "YAW_T=" in text:
+        if part_count == len(yaw_extended_names):
+            names = yaw_extended_names
+        elif part_count == len(yaw_latest_names):
+            names = yaw_latest_names
+        else:
+            names = yaw_counted_names
+    elif part_count == len(base_names):
+        names = base_names
+    elif part_count == len(extended_names):
+        names = extended_names
+    elif part_count == len(latest_names):
+        names = latest_names
+    else:
+        names = counted_names
     fields = _parse_test_fields(text, prefix, names)
     damping_diagnostic_available = names != base_names
     if not damping_diagnostic_available:
         fields.update({
             "DAMP": "0", "DAMP_MS": "0", "ROLL_T": "0", "PITCH_T": "0"})
         names = extended_names
-    non_integer_fields = {"AXIS", "OUT", "ROLL_T", "PITCH_T"}
+    if "YAW_T" not in fields:
+        fields["YAW_T"] = "0"
+    if "DROP" not in fields:
+        fields["DROP"] = "0"
+    for name in ("DLINK", "DSTATE", "DFB", "DMOTOR", "DPARAM"):
+        if name not in fields:
+            fields[name] = "0"
+    non_integer_fields = {"AXIS", "OUT", "ROLL_T", "PITCH_T", "YAW_T"}
     values = {name: _parse_test_integer(fields[name]) for name in names
               if name not in non_integer_fields}
     if values["LINK"] not in (0, 1) or values["TEST"] not in (0, 1) or \
@@ -506,11 +541,18 @@ def parse_test_control_line(text: str) -> TestControlSnapshot:
         motor_output=_parse_test_vector(fields["OUT"], MOTOR_COUNT),
         frame_count=values["FRAMES"],
         complete_count=values["DONE"],
+        disconnect_count=_parse_test_integer(fields["DROP"]),
+        disconnect_link_count=_parse_test_integer(fields["DLINK"]),
+        disconnect_state_count=_parse_test_integer(fields["DSTATE"]),
+        disconnect_feedback_count=_parse_test_integer(fields["DFB"]),
+        disconnect_motor_count=_parse_test_integer(fields["DMOTOR"]),
+        disconnect_parameter_count=_parse_test_integer(fields["DPARAM"]),
         damping_diagnostic_available=damping_diagnostic_available,
         attitude_damping_active=bool(values["DAMP"]),
         damping_stable_ms=values["DAMP_MS"],
         target_roll_deg=_parse_test_float(fields["ROLL_T"]),
         target_pitch_deg=_parse_test_float(fields["PITCH_T"]),
+        target_yaw_deg=_parse_test_float(fields["YAW_T"]),
     )
 
 

@@ -670,8 +670,7 @@ class AuvStationWindow(QMainWindow):
         self.firmware_button.clicked.connect(self.start_firmware_upgrade)
         link_layout.addWidget(self.firmware_button)
         self.test_button = QPushButton("TEST")
-        self.test_button.setCheckable(True)
-        self.test_button.clicked.connect(self.toggle_test_mode)
+        self.test_button.clicked.connect(self.request_test_snapshot)
         link_layout.addWidget(self.test_button)
         self.firmware_progress = QProgressBar()
         self.firmware_progress.setRange(0, 100)
@@ -701,7 +700,7 @@ class AuvStationWindow(QMainWindow):
 
         mapping = QHBoxLayout()
         mapping.addWidget(self._muted("轴映射"))
-        defaults = {"lx": (0, False), "ly": (1, True),
+        defaults = {"lx": (0, True), "ly": (1, True),
                     "rx": (2, False), "ry": (3, True)}
         for name, (axis_id, inverted) in defaults.items():
             mapping.addWidget(QLabel(name.upper()))
@@ -770,7 +769,7 @@ class AuvStationWindow(QMainWindow):
             self.gear_group.addButton(button, gear)
             self.gear_buttons.append(button)
             gear_row.addWidget(button)
-        self.gear_buttons[0].setChecked(True)
+        self.gear_buttons[2].setChecked(True)
         control_layout.addLayout(gear_row)
 
         control_layout.addWidget(self._muted("手柄"))
@@ -992,21 +991,19 @@ class AuvStationWindow(QMainWindow):
         self.session_recorder.record("EVENT", message)
         self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {message}")
 
-    def toggle_test_mode(self, checked: bool) -> None:
-        if checked and self.transport is None:
-            self.test_button.blockSignals(True)
-            self.test_button.setChecked(False)
-            self.test_button.blockSignals(False)
+    def request_test_snapshot(self) -> None:
+        if self.transport is None:
             self.log("TEST 启动失败：通信链路未连接")
             return
-        if checked and self.firmware_active:
-            self.test_button.blockSignals(True)
-            self.test_button.setChecked(False)
-            self.test_button.blockSignals(False)
+        if self.firmware_active:
             self.log("TEST 启动失败：正在进行固件升级")
             return
-        self._set_test_enabled(checked)
-        self.log("TEST 诊断已开启" if checked else "TEST 诊断已关闭")
+        if self.crash_pending or self.test_pending:
+            self.log("TEST 查询失败：上一条查询尚未完成")
+            return
+        self._set_test_enabled(True)
+        self.test_button.setText("TEST")
+        self._test_tick(time.monotonic())
 
     def _set_test_enabled(self, enabled: bool) -> None:
         self.test_enabled = enabled
@@ -1021,10 +1018,7 @@ class AuvStationWindow(QMainWindow):
         self.test_i2c_snapshot = None
         self.test_uart_snapshot = None
         self.test_at_snapshot = None
-        self.test_button.blockSignals(True)
-        self.test_button.setChecked(enabled)
-        self.test_button.setText("TEST ON" if enabled else "TEST")
-        self.test_button.blockSignals(False)
+        self.test_button.setText("TEST")
         self.test_status.setText("TEST 等待查询" if enabled else "TEST 关闭")
         self.test_status.setToolTip("")
 
@@ -1036,6 +1030,7 @@ class AuvStationWindow(QMainWindow):
         self.test_uart_snapshot = None
         self.test_at_snapshot = None
         self.next_test_query = float("inf")
+        self.test_enabled = False
         self.test_status.setText("TEST 失败")
         self.test_status.setToolTip(reason)
         self.log(f"TEST 查询失败：{reason}")
@@ -1276,7 +1271,8 @@ class AuvStationWindow(QMainWindow):
             f"DAMP={int(control.attitude_damping_active)}，"
             f"DAMP_MS={control.damping_stable_ms}，"
             f"ROLL_T={control.target_roll_deg:.2f}，"
-            f"PITCH_T={control.target_pitch_deg:.2f}"
+            f"PITCH_T={control.target_pitch_deg:.2f}，"
+            f"YAW_T={control.target_yaw_deg:.2f}"
             if control.damping_diagnostic_available
             else "DAMP=UNAVAILABLE（旧固件）"
         )
@@ -1284,7 +1280,13 @@ class AuvStationWindow(QMainWindow):
             f"TEST 控制：{control_text}；BITS=0x{control.bits:08X}，"
             f"FLAGS=0x{control.flags:02X}，AXIS={control.axis}，"
             f"OUT={control.motor_output}，FRAMES={control.frame_count}，"
-            f"DONE={control.complete_count}，{damping_text}")
+            f"DONE={control.complete_count}，DROP={control.disconnect_count}，"
+            f"DLINK={control.disconnect_link_count}，"
+            f"DSTATE={control.disconnect_state_count}，"
+            f"DFB={control.disconnect_feedback_count}，"
+            f"DMOTOR={control.disconnect_motor_count}，"
+            f"DPARAM={control.disconnect_parameter_count}，"
+            f"{damping_text}")
         self.log(
             f"TEST I2C：{i2c_text}；BITS=0x{i2c.bits:02X}，"
             f"LAST=0x{i2c.failure_bits:02X}，DONE={i2c.complete_count}，"
@@ -1315,6 +1317,7 @@ class AuvStationWindow(QMainWindow):
         self.test_uart_snapshot = None
         self.test_at_snapshot = None
         self.next_test_query = float("inf")
+        self.test_enabled = False
 
     def _start_crash_query(self, now: float) -> None:
         try:
@@ -1398,7 +1401,7 @@ class AuvStationWindow(QMainWindow):
             try:
                 self.test_control_snapshot = parse_test_control_line(line)
             except ValueError as exc:
-                self._test_request_failed(str(exc))
+                self._test_request_failed(f"{exc}；原始响应：{line}")
             return True
         if line.startswith("+TESTI2C:"):
             try:

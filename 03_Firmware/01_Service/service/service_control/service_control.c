@@ -43,6 +43,16 @@ static void service_control_debug_record_execute(
     pid_auv_control_status_t status,
     const auv_control_command_t *p_command,
     bool link_active);
+typedef enum
+{
+    SERVICE_CONTROL_DROP_LINK = 0,
+    SERVICE_CONTROL_DROP_STATE,
+    SERVICE_CONTROL_DROP_FEEDBACK,
+    SERVICE_CONTROL_DROP_MOTOR,
+    SERVICE_CONTROL_DROP_PARAMETER
+} service_control_drop_reason_t;
+static void service_control_debug_record_drop(
+    service_control_drop_reason_t reason);
 #endif
 
 static pid_auv_control_t *g_p_control_instance = NULL; // App 层控制实例
@@ -61,6 +71,13 @@ static int16_t
     g_control_debug_motor_output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 static bool g_control_debug_feedback_valid = false;
 static bool g_control_debug_link_active = false;
+static uint32_t g_control_debug_disconnect_count = 0U;
+static uint32_t g_control_debug_disconnect_link_count = 0U;
+static uint32_t g_control_debug_disconnect_state_count = 0U;
+static uint32_t g_control_debug_disconnect_feedback_count = 0U;
+static uint32_t g_control_debug_disconnect_motor_count = 0U;
+static uint32_t g_control_debug_disconnect_parameter_count = 0U;
+static bool g_control_debug_running = false;
 #endif
 
 /**
@@ -269,6 +286,15 @@ bool service_control_diagnostic_snapshot_get(
         : now_ms - g_control_debug_depth_timestamp_ms;
     p_snapshot->frame_count = g_control_link_debug_frame_count;
     p_snapshot->complete_count = g_control_link_debug_complete_count;
+    p_snapshot->disconnect_count = g_control_debug_disconnect_count;
+    p_snapshot->disconnect_link_count = g_control_debug_disconnect_link_count;
+    p_snapshot->disconnect_state_count = g_control_debug_disconnect_state_count;
+    p_snapshot->disconnect_feedback_count =
+        g_control_debug_disconnect_feedback_count;
+    p_snapshot->disconnect_motor_count =
+        g_control_debug_disconnect_motor_count;
+    p_snapshot->disconnect_parameter_count =
+        g_control_debug_disconnect_parameter_count;
     p_snapshot->sequence = g_control_debug_command.sequence;
     p_snapshot->flags = g_control_debug_command.flags;
     p_snapshot->link_active = g_control_debug_link_active;
@@ -281,6 +307,8 @@ bool service_control_diagnostic_snapshot_get(
             g_p_control_instance->target.roll_deg;
         p_snapshot->target_pitch_deg =
             g_p_control_instance->target.pitch_deg;
+        p_snapshot->target_yaw_deg =
+            g_p_control_instance->target.yaw_deg;
     }
     p_snapshot->axis[0] = g_control_debug_command.lx;
     p_snapshot->axis[1] = g_control_debug_command.ly;
@@ -380,6 +408,8 @@ void service_control_thread(void *p_argument)
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
             if (0U != (command.flags & PID_AUV_CONTROL_FLAG_ARMED))
             {
+                service_control_debug_record_drop(
+                    SERVICE_CONTROL_DROP_LINK);
                 service_control_link_debug_fail(
                     CONTROL_LINK_ERROR_COMMAND_TIMEOUT);
             }
@@ -466,6 +496,41 @@ void service_control_thread(void *p_argument)
 }
 
 #ifdef CONTROL_LINK_DIAGNOSTIC_TEST
+static void service_control_debug_record_drop(
+    const service_control_drop_reason_t reason)
+{
+    if (!g_control_debug_running)
+    {
+        return;
+    }
+
+    g_control_debug_disconnect_count++;
+    g_control_debug_running = false;
+    switch (reason)
+    {
+        case SERVICE_CONTROL_DROP_LINK:
+            g_control_debug_disconnect_link_count++;
+            break;
+
+        case SERVICE_CONTROL_DROP_STATE:
+            g_control_debug_disconnect_state_count++;
+            break;
+
+        case SERVICE_CONTROL_DROP_FEEDBACK:
+            g_control_debug_disconnect_feedback_count++;
+            break;
+
+        case SERVICE_CONTROL_DROP_MOTOR:
+            g_control_debug_disconnect_motor_count++;
+            break;
+
+        case SERVICE_CONTROL_DROP_PARAMETER:
+        default:
+            g_control_debug_disconnect_parameter_count++;
+            break;
+    }
+}
+
 static void service_control_debug_record_execute(
     const pid_auv_control_status_t status,
     const auv_control_command_t * const p_command,
@@ -483,6 +548,9 @@ static void service_control_debug_record_execute(
 
     if (!command_armed)
     {
+        service_control_debug_record_drop(
+            link_active ? SERVICE_CONTROL_DROP_STATE :
+            SERVICE_CONTROL_DROP_LINK);
         if (!link_active &&
             (0U != (g_control_debug_command.flags &
                     PID_AUV_CONTROL_FLAG_ARMED)))
@@ -497,8 +565,26 @@ static void service_control_debug_record_execute(
 
     if (PID_AUV_CONTROL_OK == status)
     {
+        g_control_debug_running = true;
         service_control_link_debug_complete();
         return;
+    }
+
+    if (PID_AUV_CONTROL_ERROR_FEEDBACK == status)
+    {
+        service_control_debug_record_drop(SERVICE_CONTROL_DROP_FEEDBACK);
+    }
+    else if (PID_AUV_CONTROL_ERROR_MOTOR == status)
+    {
+        service_control_debug_record_drop(SERVICE_CONTROL_DROP_MOTOR);
+    }
+    else if (PID_AUV_CONTROL_ERROR_STATE == status)
+    {
+        service_control_debug_record_drop(SERVICE_CONTROL_DROP_STATE);
+    }
+    else
+    {
+        service_control_debug_record_drop(SERVICE_CONTROL_DROP_PARAMETER);
     }
 
     if ((CONTROL_LINK_ERROR_FEEDBACK_READ ==

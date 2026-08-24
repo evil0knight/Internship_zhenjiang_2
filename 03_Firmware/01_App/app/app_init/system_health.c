@@ -33,6 +33,13 @@ static volatile system_health_update_state_t g_update_state =
 __attribute__((section(".system_health_noinit"), used))
 static volatile system_health_record_t g_retained_record;
 
+static bool system_health_task_is_critical(const uint32_t task)
+{
+    return (SYSTEM_TASK_CONTROL == task) ||
+        (SYSTEM_TASK_UART_PARSE == task) ||
+        (SYSTEM_TASK_PARAMETER == task);
+}
+
 static uint32_t system_health_checksum(
     const system_health_record_t *p_record)
 {
@@ -255,6 +262,10 @@ void system_health_thread(void *p_argument)
         {
             for (index = 0U; index < SYSTEM_TASK_COUNT; index++)
             {
+                if (!system_health_task_is_critical(index))
+                {
+                    continue;
+                }
                 if (last_heartbeat[index] !=
                     g_live_tasks[index].heartbeat)
                 {

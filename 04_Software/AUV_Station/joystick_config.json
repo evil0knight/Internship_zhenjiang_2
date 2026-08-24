@@ -2,7 +2,7 @@
   "axes": {
     "lx": {
       "id": 0,
-      "inverted": false
+      "inverted": true
     },
     "ly": {
       "id": 1,
