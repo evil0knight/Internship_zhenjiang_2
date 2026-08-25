@@ -21,7 +21,15 @@
     "start": 7,
     "back": 6,
     "lb": 4,
-    "rb": 5
+    "rb": 5,
+    "roll_dec": -1,
+    "roll_inc": -1,
+    "pitch_dec": -1,
+    "pitch_inc": -1,
+    "tilt_reset": 8
+  },
+  "hats": {
+    "attitude": 0
   },
   "deadzone": 0.08
 }

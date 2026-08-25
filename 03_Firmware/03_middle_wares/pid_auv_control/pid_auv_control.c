@@ -434,6 +434,14 @@ static bool pid_auv_control_command_is_valid(
         return false;
     }
 
+    if ((-18000 > p_command->roll_setpoint) ||
+        (18000 < p_command->roll_setpoint) ||
+        (-18000 > p_command->pitch_setpoint) ||
+        (18000 < p_command->pitch_setpoint))
+    {
+        return false;
+    }
+
     return ((0U == (p_command->flags &
                     PID_AUV_CONTROL_FLAG_DEPTH_TARGET)) ||
             (0 <= p_command->depth_setpoint));
@@ -999,6 +1007,7 @@ pid_auv_control_status_t pid_auv_control_calculate(
     float gear_scale = 0.0F;
     bool depth_control_active = false;
     bool yaw_angle_control = false;
+    bool manual_yaw_control = false;
     attitude_math_rate_t euler_rate_target = {0};
     attitude_math_rate_t body_rate_target = {0};
 
@@ -1031,38 +1040,25 @@ pid_auv_control_status_t pid_auv_control_calculate(
         return PID_AUV_CONTROL_ERROR_FEEDBACK;
     }
 
-    if (p_feedback->estimator_valid)
+    /* Pressure is authoritative for depth control. Feed a zero-acceleration
+     * model to the local filter so velocity comes only from pressure samples
+     * and a diverged inertial acceleration cannot drive the depth loops. */
+    estimator_input.acc_z_mps2 = -p_instance->config.estimator.gravity_mps2;
+    estimator_input.depth_m = (float)p_feedback->depth_mm *
+        PID_AUV_CONTROL_DEPTH_MM_TO_M;
+    estimator_input.depth_timestamp_ms = p_feedback->depth_timestamp_ms;
+    if (!depth_estimator_update(
+            &p_instance->estimator,
+            &estimator_input,
+            &p_instance->config.estimator,
+            dt_s))
     {
-        estimated_depth_m = p_feedback->estimated_depth_m;
-        vertical_velocity_mps = p_feedback->vertical_velocity_mps;
-        vertical_acceleration_mps2 =
-            p_feedback->vertical_acceleration_mps2;
+        pid_auv_control_reset_preserve_target(p_instance);
+        return PID_AUV_CONTROL_ERROR_FEEDBACK;
     }
-    else
-    {
-        estimator_input.acc_x_mps2 = p_feedback->acc_x_mps2;
-        estimator_input.acc_y_mps2 = p_feedback->acc_y_mps2;
-        estimator_input.acc_z_mps2 = p_feedback->acc_z_mps2;
-        estimator_input.roll_deg = p_feedback->roll_deg;
-        estimator_input.pitch_deg = p_feedback->pitch_deg;
-        estimator_input.depth_m = (float)p_feedback->depth_mm *
-            PID_AUV_CONTROL_DEPTH_MM_TO_M;
-        estimator_input.depth_timestamp_ms =
-            p_feedback->depth_timestamp_ms;
-        if (!depth_estimator_update(
-                &p_instance->estimator,
-                &estimator_input,
-                &p_instance->config.estimator,
-                dt_s))
-        {
-            pid_auv_control_reset_preserve_target(p_instance);
-            return PID_AUV_CONTROL_ERROR_FEEDBACK;
-        }
-        estimated_depth_m = p_instance->estimator.depth_m;
-        vertical_velocity_mps = p_instance->estimator.velocity_mps;
-        vertical_acceleration_mps2 =
-            p_instance->estimator.acceleration_mps2;
-    }
+    estimated_depth_m = estimator_input.depth_m;
+    vertical_velocity_mps = p_instance->estimator.velocity_mps;
+    vertical_acceleration_mps2 = 0.0F;
 
     p_instance->calculation.thrust_efficiency =
         pid_auv_control_calculate_thrust_efficiency(
@@ -1087,8 +1083,10 @@ pid_auv_control_status_t pid_auv_control_calculate(
         p_instance->config.stick_deadband);
     gear_scale = p_instance->config.gear_scale[p_command->gear];
 
-    p_instance->target.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG;
-    p_instance->target.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG;
+    p_instance->target.roll_deg = (float)p_command->roll_setpoint *
+        PID_AUV_CONTROL_ANGLE_SCALE;
+    p_instance->target.pitch_deg = (float)p_command->pitch_setpoint *
+        PID_AUV_CONTROL_ANGLE_SCALE;
 
     if (0U != (p_command->flags & PID_AUV_CONTROL_FLAG_DEPTH_TARGET))
     {
@@ -1193,14 +1191,14 @@ pid_auv_control_status_t pid_auv_control_calculate(
     }
     else if (0.0F != lx)
     {
-        // LX摇杆操作 → 偏航速度开环控制，不走角度环
-        p_instance->calculation.target_yaw_rate_dps =
-            lx * p_instance->config.yaw_stick_direction *
-            p_instance->config.yaw_rate_limit_dps * gear_scale;
+        // LX摇杆操作：直接控制偏航混控，旁路偏航角度环和角速度环
+        manual_yaw_control = true;
+        p_instance->calculation.target_yaw_rate_dps = 0.0F;
         p_instance->target.yaw_valid = false;
         p_instance->history.yaw_braking = false;
         p_instance->history.yaw_brake_count = 0U;
-        pid_controller_reset(&p_instance->pid.yaw_angle); // 复位偏航角度环
+        pid_controller_reset(&p_instance->pid.yaw_angle);
+        pid_controller_reset(&p_instance->pid.yaw_rate);
     }
     else
     {
@@ -1335,12 +1333,21 @@ pid_auv_control_status_t pid_auv_control_calculate(
         p_instance->calculation.target_body_q_dps,
         dt_s);
     // pid_controller_calculate: 偏航角速度环 → 输出混控偏航分量
-    p_instance->calculation.mixer.yaw = pid_controller_calculate(
-        &p_instance->pid.yaw_rate,
-        &p_instance->config.pid.yaw_rate,
-        p_feedback->gyro_z_dps,
-        p_instance->calculation.target_body_r_dps,
-        dt_s);
+    if (manual_yaw_control)
+    {
+        p_instance->calculation.mixer.yaw =
+            lx * p_instance->config.yaw_stick_direction *
+            p_instance->config.mixer.yaw_limit * gear_scale;
+    }
+    else
+    {
+        p_instance->calculation.mixer.yaw = pid_controller_calculate(
+            &p_instance->pid.yaw_rate,
+            &p_instance->config.pid.yaw_rate,
+            p_feedback->gyro_z_dps,
+            p_instance->calculation.target_body_r_dps,
+            dt_s);
+    }
     pid_auv_control_update_yaw_staging(
         p_instance,
         p_instance->calculation.mixer.yaw);

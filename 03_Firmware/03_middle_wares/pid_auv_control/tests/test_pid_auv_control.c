@@ -705,6 +705,8 @@ static void test_control_fixture(
     p_feedback->depth_valid = true;
     p_command->flags = PID_AUV_CONTROL_FLAG_ARMED;
     p_command->gear = 1U;
+    p_command->roll_setpoint = 330;
+    p_command->pitch_setpoint = 710;
     p_command->timestamp_ms = 100U;
 }
 
@@ -743,6 +745,7 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
     command.flags |= PID_AUV_CONTROL_FLAG_DEPTH_TARGET;
 
     feedback.estimated_depth_m = 0.0F;
+    feedback.depth_mm = 0;
     command.depth_setpoint = 1000;
     assert(PID_AUV_CONTROL_OK ==
            pid_auv_control_init(&surface_control, NULL));
@@ -763,6 +766,7 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
         0.0001F));
 
     feedback.estimated_depth_m = half_critical_depth_m;
+    feedback.depth_mm = (int32_t)(half_critical_depth_m * 1000.0F + 0.5F);
     command.depth_setpoint = (int32_t)(
         (1.0F + half_critical_depth_m) * 1000.0F + 0.5F);
     assert(PID_AUV_CONTROL_OK ==
@@ -773,13 +777,15 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
     assert(test_float_near(
         half_depth_control.calculation.thrust_efficiency,
         0.40F,
-        0.0001F));
+        0.005F));
     assert(test_float_near(
         half_depth_control.calculation.thrust_compensation_gain,
-        2.5F,
+        1.0F / half_depth_control.calculation.thrust_efficiency,
         0.0001F));
 
     feedback.estimated_depth_m = critical_depth_m;
+    feedback.depth_mm =
+        (int32_t)(critical_depth_m * 1000.0F) + 1;
     command.depth_setpoint = (int32_t)(
         (1.0F + critical_depth_m) * 1000.0F + 0.5F);
     assert(PID_AUV_CONTROL_OK ==
@@ -802,10 +808,12 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
         0.001F));
     assert(test_float_near(
         half_depth_control.calculation.mixer.heave,
-        deep_heave / 0.40F,
-        0.001F));
+        deep_heave /
+            half_depth_control.calculation.thrust_efficiency,
+        0.01F));
 
     feedback.estimated_depth_m = -0.01F;
+    feedback.depth_mm = 0;
     command.depth_setpoint = 1000;
     assert(PID_AUV_CONTROL_OK ==
            pid_auv_control_init(&negative_depth_control, NULL));
@@ -822,6 +830,7 @@ static void test_depth_thrust_compensation_and_manual_bypass(void)
     command.ly = -1000;
     command.gear = 2U;
     feedback.estimated_depth_m = 0.0F;
+    feedback.depth_mm = 0;
     assert(PID_AUV_CONTROL_OK ==
            pid_auv_control_init(&manual_control, NULL));
     assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
@@ -849,6 +858,7 @@ static void test_depth_cascade_saturation_feedback(void)
     test_control_fixture(&feedback, &command);
     feedback.estimator_valid = true;
     feedback.estimated_depth_m = 0.0F;
+    feedback.depth_mm = 0;
     command.flags |= PID_AUV_CONTROL_FLAG_DEPTH_TARGET;
     command.depth_setpoint = 10000;
     pid_auv_control_get_default_config(&config);
@@ -924,6 +934,10 @@ static void test_pure_control_target_capture_and_yaw_wrap(void)
     int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 
     test_control_fixture(&feedback, &command);
+    feedback.estimator_valid = true;
+    feedback.estimated_depth_m = 744.557F;
+    feedback.vertical_velocity_mps = 25.0F;
+    feedback.vertical_acceleration_mps2 = 1000.0F;
     test_control_config_without_attitude_slew(&config);
     assert(PID_AUV_CONTROL_OK == pid_auv_control_init(&control, &config));
     assert(PID_AUV_CONTROL_OK == pid_auv_control_calculate(
@@ -946,6 +960,8 @@ static void test_pure_control_target_capture_and_yaw_wrap(void)
     assert(test_float_near(control.target.yaw_deg, 42.0F, 0.0001F));
 
     command.flags |= PID_AUV_CONTROL_FLAG_ATTITUDE;
+    command.roll_setpoint = -12000;
+    command.pitch_setpoint = 13500;
     command.yaw_setpoint = -17800;
     feedback.yaw_deg = 179.0F;
     feedback.depth_timestamp_ms++;
@@ -955,6 +971,8 @@ static void test_pure_control_target_capture_and_yaw_wrap(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
+    assert(test_float_near(control.target.roll_deg, -120.0F, 0.0001F));
+    assert(test_float_near(control.target.pitch_deg, 135.0F, 0.0001F));
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         3.0F * config.pid.yaw_angle.kp,
@@ -971,8 +989,8 @@ static void test_attitude_angle_deadband(void)
     int16_t output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
 
     test_control_fixture(&feedback, &command);
-    feedback.roll_deg = PID_AUV_CONTROL_LEVEL_ROLL_DEG;
-    feedback.pitch_deg = PID_AUV_CONTROL_LEVEL_PITCH_DEG;
+    feedback.roll_deg = 0.0F;
+    feedback.pitch_deg = 0.0F;
     command.flags |= PID_AUV_CONTROL_FLAG_ATTITUDE;
     command.roll_setpoint = 100;
     command.pitch_setpoint = -100;
@@ -999,8 +1017,8 @@ static void test_attitude_angle_deadband(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(0.0F == control.calculation.target_roll_rate_dps);
-    assert(0.0F == control.calculation.target_pitch_rate_dps);
+    assert(0.0F < control.calculation.target_roll_rate_dps);
+    assert(0.0F > control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         0.51F * config.pid.yaw_angle.kp,
@@ -1056,8 +1074,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(0.0F == control.calculation.target_roll_rate_dps);
-    assert(0.0F == control.calculation.target_pitch_rate_dps);
+    assert(0.0F < control.calculation.target_roll_rate_dps);
+    assert(0.0F > control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         control.config.yaw_acceleration_limit_dps2 *
@@ -1070,8 +1088,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(0.0F == control.calculation.target_roll_rate_dps);
-    assert(0.0F == control.calculation.target_pitch_rate_dps);
+    assert(0.0F < control.calculation.target_roll_rate_dps);
+    assert(0.0F > control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         2.0F * control.config.yaw_acceleration_limit_dps2 *
@@ -1091,8 +1109,8 @@ static void test_attitude_rate_target_slew(void)
         &command,
         PID_AUV_CONTROL_PERIOD_S,
         output));
-    assert(0.0F == control.calculation.target_roll_rate_dps);
-    assert(0.0F == control.calculation.target_pitch_rate_dps);
+    assert(0.0F > control.calculation.target_roll_rate_dps);
+    assert(0.0F < control.calculation.target_pitch_rate_dps);
     assert(test_float_near(
         control.calculation.target_yaw_rate_dps,
         -control.config.yaw_acceleration_limit_dps2 *
@@ -1124,7 +1142,16 @@ static void test_yaw_release_brake_and_hold(void)
         output));
     assert(!control.target.yaw_valid);
     assert(!control.history.yaw_braking);
-    assert(0.0F != control.calculation.target_yaw_rate_dps);
+    assert(0.0F == control.calculation.target_yaw_rate_dps);
+    assert(!control.pid.yaw_angle.initialized);
+    assert(!control.pid.yaw_rate.initialized);
+    assert(test_float_near(
+        control.calculation.mixer.yaw,
+        thruster_mixer_apply_deadband(
+            0.5F, config.stick_deadband) *
+            config.yaw_stick_direction * config.mixer.yaw_limit *
+            config.gear_scale[command.gear],
+        0.001F));
 
     command.lx = 0;
     feedback.gyro_z_dps = -8.0F;
@@ -1196,7 +1223,10 @@ static void test_pure_control_manual_and_stop_states(void)
     assert(!control.pid.depth_position.initialized);
     assert(!control.pid.depth_velocity.initialized);
     assert(!control.pid.depth_acceleration.initialized);
-    assert(0.0F != control.calculation.target_yaw_rate_dps);
+    assert(0.0F == control.calculation.target_yaw_rate_dps);
+    assert(0.0F != control.calculation.mixer.yaw);
+    assert(!control.pid.yaw_angle.initialized);
+    assert(!control.pid.yaw_rate.initialized);
     assert(0.0F != control.history.surge_output);
 
     command.lx = 0;

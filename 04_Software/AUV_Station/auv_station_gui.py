@@ -60,6 +60,7 @@ from auv_protocol import (
     TestI2cSnapshot,
     TestStageSnapshot,
     build_control_frame,
+    cyclic_degrees_to_cdeg,
     build_crash_query_command,
     build_motor_query_command,
     build_motor_set_command,
@@ -138,6 +139,8 @@ PID_TABLE_HEADERS = (
 PID_FIELD_DISPLAY_NAMES = PID_TABLE_HEADERS[1:]
 
 SEND_PERIOD_S = 0.040
+ATTITUDE_REPEAT_DELAY_S = 0.500
+ATTITUDE_REPEAT_PERIOD_S = 0.150
 PID_REQUEST_TIMEOUT_S = 2.0
 MOTOR_REQUEST_TIMEOUT_S = 2.0
 MOTOR_KEEPALIVE_PERIOD_S = 5.0
@@ -361,7 +364,8 @@ class AxisScope(QWidget):
         self.y_name = y_name
         self.x_value = 0
         self.y_value = 0
-        self.setMinimumSize(245, 225)
+        self.setMinimumSize(180, 170)
+        self.setMaximumHeight(190)
 
     def set_values(self, x_value: int, y_value: int) -> None:
         self.x_value = x_value
@@ -375,8 +379,8 @@ class AxisScope(QWidget):
         painter.setFont(QFont("Microsoft YaHei UI", 11, QFont.Bold))
         painter.drawText(8, 22, self.title)
 
-        center = QPointF(self.width() / 2.0, 112.0)
-        radius = min(76.0, (self.width() - 50.0) / 2.0)
+        center = QPointF(self.width() / 2.0, 88.0)
+        radius = min(58.0, (self.width() - 42.0) / 2.0)
         painter.setPen(QPen(QColor(BORDER), 2))
         painter.drawEllipse(center, radius, radius)
         painter.setPen(QPen(QColor(BORDER), 1))
@@ -438,9 +442,17 @@ class AuvStationWindow(QMainWindow):
         self.armed = False
         self.estop = False
         self.joystick = None
-        self.previous_buttons = {"start": False, "back": False,
-                                 "lb": False, "rb": False}
+        self.previous_buttons = {
+            "start": False, "back": False, "lb": False, "rb": False,
+            "roll_dec": False, "roll_inc": False,
+            "pitch_dec": False, "pitch_inc": False,
+            "tilt_reset": False,
+        }
+        self.button_repeat_deadlines = {}
+        self.roll_target_deg = 3.3
+        self.pitch_target_deg = 7.1
         self.previous_pressed_button_ids = set()
+        self.previous_hat_value = (0, 0)
         self.send_times = deque(maxlen=80)
         self.parameter_requests = deque()
         self.pending_parameter_request = None
@@ -476,6 +488,7 @@ class AuvStationWindow(QMainWindow):
         self.axis_spins = {}
         self.invert_checks = {}
         self.button_spins = {}
+        self.hat_spin = None
         self.link_signals = LinkSignals()
         self.link_signals.connected.connect(self._connected)
         self.link_signals.failed.connect(self._connect_failed)
@@ -555,9 +568,12 @@ class AuvStationWindow(QMainWindow):
                         check.setChecked(item["inverted"])
         buttons = config.get("buttons")
         if isinstance(buttons, dict):
-            for name in ("start", "back", "lb", "rb"):
+            for name in self.previous_buttons:
                 self._clamp_spin(self.button_spins.get(name),
                                  buttons.get(name))
+        hats = config.get("hats")
+        if isinstance(hats, dict):
+            self._clamp_spin(self.hat_spin, hats.get("attitude"))
         deadzone = config.get("deadzone")
         if isinstance(deadzone, (int, float)):
             self.deadzone_spin.setValue(float(deadzone))
@@ -573,7 +589,10 @@ class AuvStationWindow(QMainWindow):
             },
             "buttons": {
                 name: self.button_spins[name].value()
-                for name in ("start", "back", "lb", "rb")
+                for name in self.previous_buttons
+            },
+            "hats": {
+                "attitude": self.hat_spin.value(),
             },
             "deadzone": self.deadzone_spin.value(),
         }
@@ -591,9 +610,10 @@ class AuvStationWindow(QMainWindow):
                 self._save_joystick_config)
             self.invert_checks[name].toggled.connect(
                 self._save_joystick_config)
-        for name in ("start", "back", "lb", "rb"):
+        for name in self.previous_buttons:
             self.button_spins[name].valueChanged.connect(
                 self._save_joystick_config)
+        self.hat_spin.valueChanged.connect(self._save_joystick_config)
         self.deadzone_spin.valueChanged.connect(self._save_joystick_config)
 
     def _build_ui(self) -> None:
@@ -698,12 +718,52 @@ class AuvStationWindow(QMainWindow):
         scopes.addWidget(self.right_scope, 1)
         instrument_layout.addLayout(scopes, 1)
 
-        mapping = QHBoxLayout()
-        mapping.addWidget(self._muted("轴映射"))
+        attitude_row = QHBoxLayout()
+        attitude_row.addStretch()
+        attitude_pad = QGridLayout()
+        self.roll_target_label = QLabel()
+        self.pitch_target_label = QLabel()
+        self.roll_target_label.setObjectName("data")
+        self.pitch_target_label.setObjectName("data")
+        attitude_pad.addWidget(self.roll_target_label, 0, 0, 1, 3)
+        attitude_pad.addWidget(self.pitch_target_label, 1, 0, 1, 3)
+        attitude_actions = (
+            ("Pitch+", 2, 1, "pitch", 1.0),
+            ("Roll-", 3, 0, "roll", -1.0),
+            ("复位", 3, 1, "reset", 0.0),
+            ("Roll+", 3, 2, "roll", 1.0),
+            ("Pitch-", 4, 1, "pitch", -1.0),
+        )
+        for label, row, column, axis, delta in attitude_actions:
+            button = QPushButton(label)
+            button.setFixedSize(58, 30)
+            if axis == "reset":
+                button.clicked.connect(self._reset_attitude_targets)
+            else:
+                button.setAutoRepeat(True)
+                button.setAutoRepeatDelay(500)
+                button.setAutoRepeatInterval(150)
+                button.clicked.connect(
+                    lambda _checked=False, name=axis, value=delta:
+                        self._adjust_attitude(name, value))
+            attitude_pad.addWidget(button, row, column)
+        attitude_row.addLayout(attitude_pad)
+        attitude_row.addStretch()
+        instrument_layout.addLayout(attitude_row)
+        self._update_attitude_target_labels()
+
+        self.gamepad_mapping_page = QWidget()
+        mapping_page = QVBoxLayout(self.gamepad_mapping_page)
+        mapping_page.setContentsMargins(20, 18, 20, 18)
+        mapping_page.addWidget(self._section("手柄轴与按键映射"))
+        mapping = QGridLayout()
+        mapping.addWidget(self._muted("轴映射"), 0, 0, 1, 3)
         defaults = {"lx": (0, True), "ly": (1, True),
                     "rx": (2, False), "ry": (3, True)}
-        for name, (axis_id, inverted) in defaults.items():
-            mapping.addWidget(QLabel(name.upper()))
+        for column, (name, (axis_id, inverted)) in enumerate(
+                defaults.items()):
+            base = column * 3
+            mapping.addWidget(QLabel(name.upper()), 1, base)
             spin = QSpinBox()
             spin.setRange(0, 9)
             spin.setValue(axis_id)
@@ -712,29 +772,49 @@ class AuvStationWindow(QMainWindow):
             check.setChecked(inverted)
             self.axis_spins[name] = spin
             self.invert_checks[name] = check
-            mapping.addWidget(spin)
-            mapping.addWidget(check)
-        mapping.addStretch()
-        instrument_layout.addLayout(mapping)
+            mapping.addWidget(spin, 1, base + 1)
+            mapping.addWidget(check, 1, base + 2)
+        mapping.setColumnStretch(12, 1)
+        mapping_page.addLayout(mapping)
 
-        button_mapping = QHBoxLayout()
-        button_mapping.addWidget(self._muted("按键映射"))
-        button_defaults = {"start": 7, "back": 6, "lb": 4, "rb": 5}
-        for name, button_id in button_defaults.items():
-            button_mapping.addWidget(QLabel(name.upper()))
+        button_mapping = QGridLayout()
+        button_mapping.addWidget(self._muted("按键映射"), 0, 0, 1, 2)
+        button_defaults = {
+            "start": 7, "back": 6, "lb": 4, "rb": 5,
+            "roll_dec": -1, "roll_inc": -1,
+            "pitch_dec": -1, "pitch_inc": -1,
+            "tilt_reset": 8,
+        }
+        for index, (name, button_id) in enumerate(button_defaults.items()):
+            row = 1 + index // 5
+            column = (index % 5) * 2
+            button_mapping.addWidget(QLabel(name.upper()), row, column)
             spin = QSpinBox()
-            spin.setRange(0, 31)
+            spin.setRange(-1, 31)
             spin.setValue(button_id)
             spin.setMaximumWidth(52)
+            spin.setToolTip("-1 disables this button mapping")
             self.button_spins[name] = spin
-            button_mapping.addWidget(spin)
-        button_mapping.addStretch()
-        instrument_layout.addLayout(button_mapping)
-        instrument_layout.addWidget(self._muted(
-            "按键编号：点 TEST 后按按键，日志会打印真实编号"))
+            button_mapping.addWidget(spin, row, column + 1)
+        hat_row = 1 + (len(button_defaults) + 4) // 5
+        button_mapping.addWidget(QLabel("ATTITUDE HAT"), hat_row, 0)
+        self.hat_spin = QSpinBox()
+        self.hat_spin.setRange(-1, 7)
+        self.hat_spin.setValue(0)
+        self.hat_spin.setMaximumWidth(52)
+        self.hat_spin.setToolTip("pygame hat index; -1 disables the D-pad")
+        button_mapping.addWidget(self.hat_spin, hat_row, 1)
+        mapping_page.addLayout(button_mapping)
+        mapping_page.addWidget(self._muted(
+            "-1 表示禁用；点 TEST 后按键或方向帽，日志会打印编号"))
         self.raw_axis_label = QLabel("原始轴：未检测到手柄")
         self.raw_axis_label.setObjectName("data")
-        instrument_layout.addWidget(self.raw_axis_label)
+        mapping_page.addWidget(self.raw_axis_label)
+        self.raw_button_label = QLabel(
+            "最近按键：按下手柄按键或方向帽即可识别")
+        self.raw_button_label.setObjectName("data")
+        mapping_page.addWidget(self.raw_button_label)
+        mapping_page.addStretch()
         body.addWidget(instrument_panel, 3)
 
         control_panel = self._panel()
@@ -791,12 +871,14 @@ class AuvStationWindow(QMainWindow):
         deadzone_row.addStretch()
         deadzone_row.addWidget(self.deadzone_spin)
         control_layout.addLayout(deadzone_row)
+
         control_layout.addStretch()
         control_layout.addWidget(self._muted(
             "Start 解锁 / Back 锁定 / LB-RB 换挡"))
         body.addWidget(control_panel, 2)
         control_tab_layout.addLayout(body, 1)
         self.main_tabs.addTab(control_tab, "运行控制")
+        self.main_tabs.addTab(self.gamepad_mapping_page, "手柄映射")
         self.main_tabs.addTab(self._build_pid_page(), "PID 参数")
         self.main_tabs.addTab(self._build_sensor_page(), "传感器")
         self.main_tabs.addTab(self._build_motor_page(), "电机测试")
@@ -2346,25 +2428,39 @@ class AuvStationWindow(QMainWindow):
 
         def pressed(name: str) -> bool:
             index = self.button_spins[name].value()
-            return index < count and bool(self.joystick.get_button(index))
+            return 0 <= index < count and bool(
+                self.joystick.get_button(index))
 
-        current = {
-            "start": pressed("start"),
-            "back": pressed("back"),
-            "lb": pressed("lb"),
-            "rb": pressed("rb"),
-        }
+        current = {name: pressed(name) for name in self.previous_buttons}
+        hat_index = self.hat_spin.value()
+        if 0 <= hat_index < self.joystick.get_numhats():
+            hat_value = self.joystick.get_hat(hat_index)
+        else:
+            hat_value = (0, 0)
+        current["roll_dec"] |= hat_value[0] < 0
+        current["roll_inc"] |= hat_value[0] > 0
+        current["pitch_dec"] |= hat_value[1] < 0
+        current["pitch_inc"] |= hat_value[1] > 0
         pressed_button_ids = {
             index for index in range(count)
             if bool(self.joystick.get_button(index))
         }
         new_button_ids = sorted(
             pressed_button_ids - self.previous_pressed_button_ids)
-        if self.test_enabled and new_button_ids:
+        if new_button_ids:
             button_text = ", ".join(str(index) for index in new_button_ids)
-            self.gamepad_status.setText(f"手柄按键 {button_text}")
-            self.log(f"TEST 手柄按键编号：{button_text}")
+            self.raw_button_label.setText(
+                f"最近按键：Button {button_text}")
+            if self.test_enabled:
+                self.log(f"TEST 手柄按键编号：{button_text}")
+        if (hat_value != (0, 0) and
+                hat_value != self.previous_hat_value):
+            self.raw_button_label.setText(
+                f"最近按键：Hat {hat_index} {hat_value}")
+            if self.test_enabled:
+                self.log(f"TEST 手柄 Hat {hat_index}: {hat_value}")
         if current["start"] and not self.previous_buttons["start"]:
+            self._reset_attitude_targets()
             self.arm()
         if current["back"] and not self.previous_buttons["back"]:
             self.disarm()
@@ -2372,8 +2468,29 @@ class AuvStationWindow(QMainWindow):
             self.gear_buttons[max(0, self._gear() - 1)].setChecked(True)
         if current["rb"] and not self.previous_buttons["rb"]:
             self.gear_buttons[min(2, self._gear() + 1)].setChecked(True)
+        now = time.monotonic()
+        for name, axis, delta in (
+                ("roll_dec", "roll", -1.0),
+                ("roll_inc", "roll", 1.0),
+                ("pitch_dec", "pitch", -1.0),
+                ("pitch_inc", "pitch", 1.0)):
+            if current[name] and not self.previous_buttons[name]:
+                self._adjust_attitude(axis, delta)
+                self.button_repeat_deadlines[name] = (
+                    now + ATTITUDE_REPEAT_DELAY_S)
+            elif current[name] and now >= self.button_repeat_deadlines.get(
+                    name, float("inf")):
+                self._adjust_attitude(axis, delta)
+                self.button_repeat_deadlines[name] = (
+                    now + ATTITUDE_REPEAT_PERIOD_S)
+            elif not current[name]:
+                self.button_repeat_deadlines.pop(name, None)
+        if (current["tilt_reset"] and
+                not self.previous_buttons["tilt_reset"]):
+            self._reset_attitude_targets()
         self.previous_buttons = current
         self.previous_pressed_button_ids = pressed_button_ids
+        self.previous_hat_value = hat_value
 
     def _update_raw_axis_label(self) -> None:
         if self.joystick is None:
@@ -2384,6 +2501,25 @@ class AuvStationWindow(QMainWindow):
         for index in range(min(count, 6)):
             parts.append(f"A{index}{self.joystick.get_axis(index):+.2f}")
         self.raw_axis_label.setText("原始轴  " + "  ".join(parts))
+
+    def _adjust_attitude(self, axis: str, delta_deg: float) -> None:
+        if axis == "roll":
+            self.roll_target_deg = (self.roll_target_deg + delta_deg) % 360.0
+        elif axis == "pitch":
+            self.pitch_target_deg = (
+                self.pitch_target_deg + delta_deg) % 360.0
+        self._update_attitude_target_labels()
+
+    def _reset_attitude_targets(self) -> None:
+        self.roll_target_deg = 3.3
+        self.pitch_target_deg = 7.1
+        self._update_attitude_target_labels()
+
+    def _update_attitude_target_labels(self) -> None:
+        self.roll_target_label.setText(
+            f"Roll  {self.roll_target_deg:06.2f} deg")
+        self.pitch_target_label.setText(
+            f"Pitch {self.pitch_target_deg:06.2f} deg")
 
     def _control_tick(self) -> None:
         try:
@@ -2413,8 +2549,14 @@ class AuvStationWindow(QMainWindow):
         if self.transport is not None:
             flags = (FLAG_ARMED if self.armed else 0) | \
                 (FLAG_ESTOP if self.estop else 0)
-            command = ControlCommand(lx=lx, ly=ly, rx=rx, ry=ry,
-                                     flags=flags, gear=self._gear())
+            command = ControlCommand(
+                lx=lx, ly=ly, rx=rx, ry=ry,
+                flags=flags, gear=self._gear(),
+                roll_setpoint=cyclic_degrees_to_cdeg(
+                    self.roll_target_deg),
+                pitch_setpoint=cyclic_degrees_to_cdeg(
+                    self.pitch_target_deg),
+            )
             try:
                 self.transport.send(build_control_frame(command, self.sequence))
                 self.sequence = (self.sequence + 1) & 0xFFFF

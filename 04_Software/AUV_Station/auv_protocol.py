@@ -44,8 +44,8 @@ FLAG_ATTITUDE = 1 << 3
 
 AXIS_MIN = -1000
 AXIS_MAX = 1000
-ANGLE_MIN = -4500
-ANGLE_MAX = 4500
+ANGLE_MIN = -18000
+ANGLE_MAX = 18000
 YAW_MIN = -18000
 YAW_MAX = 18000
 GEAR_MIN = 0
@@ -235,6 +235,14 @@ class ControlCommand:
             raise ValueError("only control flag bits 0 through 3 are valid")
         if not GEAR_MIN <= self.gear <= GEAR_MAX:
             raise ValueError(f"gear must be in [{GEAR_MIN}, {GEAR_MAX}]")
+
+
+def cyclic_degrees_to_cdeg(angle_deg: float) -> int:
+    """Encode a cyclic 0..360 degree target as signed centidegrees."""
+    if not math.isfinite(angle_deg):
+        raise ValueError("angle_deg must be finite")
+    canonical = (angle_deg + 180.0) % 360.0 - 180.0
+    return round(canonical * 100.0)
 
 
 def crc16_ccitt(data: bytes) -> int:

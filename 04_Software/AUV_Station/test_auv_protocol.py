@@ -28,6 +28,7 @@ from auv_protocol import (
     build_sensor_query_command,
     build_test_query_command,
     crc16_ccitt,
+    cyclic_degrees_to_cdeg,
     decode_control_frame,
     parse_pid_loop_line,
     parse_motor_line,
@@ -113,6 +114,20 @@ class ProtocolTests(unittest.TestCase):
             build_control_frame(ControlCommand(rx=1001), 0)
         with self.assertRaises(ValueError):
             build_control_frame(ControlCommand(gear=3), 0)
+
+    def test_cyclic_attitude_target_encoding(self):
+        self.assertEqual(cyclic_degrees_to_cdeg(0.0), 0)
+        self.assertEqual(cyclic_degrees_to_cdeg(179.0), 17900)
+        self.assertEqual(cyclic_degrees_to_cdeg(180.0), -18000)
+        self.assertEqual(cyclic_degrees_to_cdeg(270.0), -9000)
+        self.assertEqual(cyclic_degrees_to_cdeg(359.0), -100)
+        self.assertEqual(cyclic_degrees_to_cdeg(360.0), 0)
+        build_control_frame(ControlCommand(
+            roll_setpoint=-18000,
+            pitch_setpoint=17999,
+        ), 0)
+        with self.assertRaises(ValueError):
+            build_control_frame(ControlCommand(roll_setpoint=18001), 0)
 
     def test_pid_batch_query_commands(self):
         self.assertEqual(build_pid_get_all_command(), b"AT+PIDGET?\r\n")

@@ -692,7 +692,6 @@ static bool service_control_feedback_read(
     p_feedback->roll_deg = state.ahrs.roll;
     p_feedback->pitch_deg = state.ahrs.pitch;
     p_feedback->yaw_deg = state.ahrs.yaw;
-    p_feedback->estimated_depth_m = state.navigation.depth;
     p_feedback->vertical_velocity_mps =
         state.navigation.vertical_velocity;
     p_feedback->vertical_acceleration_mps2 =
@@ -704,10 +703,12 @@ static bool service_control_feedback_read(
 #else
     p_feedback->depth_mm = state.temp_depth.depth;
 #endif
+    p_feedback->estimated_depth_m =
+        (float)p_feedback->depth_mm * 0.001F;
     p_feedback->imu_timestamp_ms = state.ahrs.timestamp_ms;
-    p_feedback->depth_timestamp_ms = state.navigation.timestamp_ms;
+    p_feedback->depth_timestamp_ms = state.temp_depth.timestamp_ms;
     p_feedback->imu_valid = state.ahrs.valid;
-    p_feedback->depth_valid = state.navigation.valid;
+    p_feedback->depth_valid = state.temp_depth.valid;
     p_feedback->estimator_valid =
         state.ahrs.valid && state.navigation.valid;
 
