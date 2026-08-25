@@ -1444,27 +1444,38 @@ static void test_sensor_loss_grace_period(void)
     pid_auv_control_interface_t interface = {0};
     pid_auv_control_command_t command = {0};
     pid_auv_control_t control = {0};
-    const float captured_depth_m = 1.234F;
 
     test_registered_fixture(&context, &interface, &command);
     assert(PID_AUV_CONTROL_OK == pid_auv_control_register(
         &control, &interface, NULL));
+    command.lx = 600;
+    command.ly = -600;
+    command.rx = 600;
+    command.ry = -600;
     assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
         &control, &command, true));
-    assert(control.target.depth_valid);
-    assert(test_float_near(
-        control.target.depth_m, captured_depth_m, 0.0001F));
+    control.pid.yaw_rate.integral_output = 1.0F;
 
     context.feedback.imu_valid = false;
     context.tick_ms++;
     context.feedback.depth_timestamp_ms = context.tick_ms;
     command.timestamp_ms = context.tick_ms;
+    command.lx = 500;
+    command.ly = -500;
+    command.rx = 500;
+    command.ry = 500;
+    command.flags |= PID_AUV_CONTROL_FLAG_DEPTH_TARGET |
+        PID_AUV_CONTROL_FLAG_ATTITUDE;
+    command.depth_setpoint = 2345;
+    command.yaw_setpoint = 900;
     assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
         &control, &command, true));
     assert(0U == context.stop_count);
-    assert(control.target.depth_valid);
-    assert(test_float_near(
-        control.target.depth_m, captured_depth_m, 0.0001F));
+    assert(!control.target.depth_valid);
+    assert(!control.target.yaw_valid);
+    assert(0.0F == control.pid.yaw_rate.integral_output);
+    assert(0.0F != control.history.surge_output);
+    assert(0.0F != control.history.sway_output);
 
     context.feedback.depth_valid = false;
     context.tick_ms += PID_AUV_CONTROL_SENSOR_LOSS_GRACE_MS - 1U;
@@ -1472,16 +1483,33 @@ static void test_sensor_loss_grace_period(void)
     assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
         &control, &command, true));
     assert(0U == context.stop_count);
-    assert(control.target.depth_valid);
+    assert(!control.target.depth_valid);
 
     context.feedback.imu_valid = true;
     context.feedback.depth_valid = true;
+    context.feedback.depth_mm = 2222;
+    context.feedback.yaw_deg = 57.0F;
     context.feedback.imu_timestamp_ms = context.tick_ms;
     context.feedback.depth_timestamp_ms = context.tick_ms;
     assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
         &control, &command, true));
     assert(control.history.last_valid_feedback_available);
     assert(!control.history.sensor_loss_active);
+    assert(test_float_near(control.target.depth_m, 2.222F, 0.0001F));
+    assert(test_float_near(control.target.yaw_deg, 57.0F, 0.0001F));
+    assert(0.0F == control.history.surge_output);
+    assert(0.0F == control.history.sway_output);
+
+    context.tick_ms++;
+    context.feedback.imu_timestamp_ms = context.tick_ms;
+    context.feedback.depth_timestamp_ms = context.tick_ms;
+    command.timestamp_ms = context.tick_ms;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
+        &control, &command, true));
+    assert(test_float_near(control.target.depth_m, 2.345F, 0.0001F));
+    assert(test_float_near(control.target.yaw_deg, 9.0F, 0.0001F));
+    assert(0.0F != control.history.surge_output);
+    assert(0.0F != control.history.sway_output);
 
     context.feedback.imu_valid = false;
     context.tick_ms++;
@@ -1496,8 +1524,8 @@ static void test_sensor_loss_grace_period(void)
     assert(1U == context.stop_count);
 }
 
-/** @brief Verify a feedback-read failure still stops immediately. */
-static void test_feedback_read_failure_stops_immediately(void)
+/** @brief Verify a feedback-read failure uses the same bounded cache. */
+static void test_feedback_read_failure_uses_cache(void)
 {
     test_context_t context = {0};
     pid_auv_control_interface_t interface = {0};
@@ -1513,10 +1541,27 @@ static void test_feedback_read_failure_stops_immediately(void)
     context.feedback_result = false;
     context.tick_ms++;
     command.timestamp_ms = context.tick_ms;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_execute(
+        &control, &command, true));
+    assert(0U == context.stop_count);
+    assert(control.target.depth_valid);
+}
+
+/** @brief Verify failed feedback without a complete cached sample stops. */
+static void test_sensor_loss_without_cached_feedback_stops(void)
+{
+    test_context_t context = {0};
+    pid_auv_control_interface_t interface = {0};
+    pid_auv_control_command_t command = {0};
+    pid_auv_control_t control = {0};
+
+    test_registered_fixture(&context, &interface, &command);
+    context.feedback.imu_valid = false;
+    assert(PID_AUV_CONTROL_OK == pid_auv_control_register(
+        &control, &interface, NULL));
     assert(PID_AUV_CONTROL_ERROR_FEEDBACK == pid_auv_control_execute(
         &control, &command, true));
     assert(1U == context.stop_count);
-    assert(control.target.depth_valid);
 }
 
 /** @brief 验证指定单个 PID 环的运行时配置接口 */
@@ -1581,7 +1626,8 @@ int main(void)
     test_registered_execution_and_motor_failure();
     test_registered_timeouts();
     test_sensor_loss_grace_period();
-    test_feedback_read_failure_stops_immediately();
+    test_feedback_read_failure_uses_cache();
+    test_sensor_loss_without_cached_feedback_stops();
     test_pid_runtime_configuration();
     (void)puts("pid_auv_control tests passed");
     return 0;

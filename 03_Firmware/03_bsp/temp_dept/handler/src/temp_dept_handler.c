@@ -18,7 +18,7 @@
 #include <stdio.h>
 
 #define TEMP_DEPT_SAMPLE_PERIOD_MS         40U
-#define TEMP_DEPT_INIT_RETRY_MS           1000U
+#define TEMP_DEPT_INIT_RETRY_MS            100U
 #define TEMP_DEPT_ERROR_RETRY_MS           20U
 #define TEMP_DEPT_OVERRUN_YIELD_MS          1U
 

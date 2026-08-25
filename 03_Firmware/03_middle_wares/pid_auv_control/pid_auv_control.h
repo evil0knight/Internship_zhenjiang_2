@@ -252,6 +252,7 @@ typedef struct
     uint32_t sensor_loss_start_ms;
     bool last_valid_feedback_available;
     bool sensor_loss_active;
+    bool sensor_loss_recovery_pending;
 } pid_auv_control_history_t; // 整个 AUV 控制系统的历史状态
 
 typedef struct

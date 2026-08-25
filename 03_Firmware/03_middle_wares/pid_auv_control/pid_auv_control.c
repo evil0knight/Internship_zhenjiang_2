@@ -46,6 +46,10 @@ static bool pid_auv_control_feedback_cache_apply(
     const pid_auv_control_feedback_t *p_feedback,
     uint32_t now_ms,
     pid_auv_control_feedback_t *p_effective_feedback);
+static bool pid_auv_control_calculate_manual(
+    pid_auv_control_t *p_instance,
+    const pid_auv_control_command_t *p_command,
+    int16_t *p_motor_output);
 static bool pid_auv_control_command_is_valid(
     const pid_auv_control_command_t *p_command);
 static bool pid_auv_control_config_is_valid(
@@ -318,6 +322,10 @@ static bool pid_auv_control_feedback_cache_apply(
     if (pid_auv_control_feedback_is_fresh(
             p_feedback, &p_instance->config, now_ms))
     {
+        if (p_instance->history.sensor_loss_active)
+        {
+            p_instance->history.sensor_loss_recovery_pending = true;
+        }
         p_instance->history.last_valid_feedback = *p_feedback;
         p_instance->history.last_valid_feedback_available = true;
         p_instance->history.sensor_loss_active = false;
@@ -345,6 +353,57 @@ static bool pid_auv_control_feedback_cache_apply(
     p_effective_feedback->imu_timestamp_ms = now_ms;
     p_effective_feedback->depth_timestamp_ms = now_ms;
     return true;
+}
+
+/**
+ * @brief Bypass all closed loops and mix the four stick axes directly.
+ */
+static bool pid_auv_control_calculate_manual(
+    pid_auv_control_t * const p_instance,
+    const pid_auv_control_command_t * const p_command,
+    int16_t * const p_motor_output)
+{
+    const float lx = thruster_mixer_apply_deadband(
+        (float)p_command->lx * PID_AUV_CONTROL_STICK_SCALE,
+        p_instance->config.stick_deadband);
+    const float ly = thruster_mixer_apply_deadband(
+        (float)p_command->ly * PID_AUV_CONTROL_STICK_SCALE,
+        p_instance->config.stick_deadband);
+    const float rx = thruster_mixer_apply_deadband(
+        (float)p_command->rx * PID_AUV_CONTROL_STICK_SCALE,
+        p_instance->config.stick_deadband);
+    const float ry = thruster_mixer_apply_deadband(
+        (float)p_command->ry * PID_AUV_CONTROL_STICK_SCALE,
+        p_instance->config.stick_deadband);
+    const float gear_scale = p_instance->config.gear_scale[p_command->gear];
+
+    pid_auv_control_reset_pid_group(&p_instance->pid);
+    (void)memset(
+        &p_instance->calculation.mixer,
+        0,
+        sizeof(p_instance->calculation.mixer));
+    p_instance->calculation.mixer.heave = ly *
+        p_instance->config.heave_stick_direction *
+        p_instance->config.manual_heave_output_limit * gear_scale;
+    p_instance->calculation.mixer.yaw = lx *
+        p_instance->config.yaw_stick_direction *
+        p_instance->config.horizontal_output_limit * gear_scale;
+    p_instance->calculation.mixer.sway = rx *
+        p_instance->config.horizontal_output_limit * gear_scale;
+    p_instance->calculation.mixer.surge = ry *
+        p_instance->config.horizontal_output_limit * gear_scale;
+    p_instance->history.surge_output =
+        p_instance->calculation.mixer.surge;
+    p_instance->history.sway_output =
+        p_instance->calculation.mixer.sway;
+    p_instance->history.previous_lx = lx;
+    p_instance->history.previous_ly = ly;
+
+    return thruster_mixer_calculate_with_feedback(
+        &p_instance->config.mixer,
+        &p_instance->calculation.mixer,
+        p_motor_output,
+        &p_instance->calculation.mixer_feedback);
 }
 
 /**
@@ -1471,6 +1530,7 @@ pid_auv_control_status_t pid_auv_control_execute(
     const bool link_active)
 {
     pid_auv_control_feedback_t feedback = {0};
+    pid_auv_control_command_t effective_command = {0};
     int16_t motor_output[PID_AUV_CONTROL_MOTOR_COUNT] = {0};
     pid_auv_control_status_t status = PID_AUV_CONTROL_OK;
     float dt_s = PID_AUV_CONTROL_PERIOD_S;
@@ -1499,14 +1559,45 @@ pid_auv_control_status_t pid_auv_control_execute(
 
     // Read live sensor feedback, then use the last complete sample during
     // the bounded I2C sensor-loss window.
-    if (!p_instance->interface.pf_feedback_read(
-            p_instance->interface.p_context,
-            &feedback) ||
-        !pid_auv_control_feedback_cache_apply(
+    (void)p_instance->interface.pf_feedback_read(
+        p_instance->interface.p_context,
+        &feedback);
+    if (!pid_auv_control_feedback_cache_apply(
             p_instance, &feedback, now_ms, &feedback))
     {
         pid_auv_control_stop_preserve_target(p_instance);
         return PID_AUV_CONTROL_ERROR_FEEDBACK;
+    }
+
+    effective_command = *p_command;
+    if (p_instance->history.sensor_loss_active)
+    {
+        if (!pid_auv_control_calculate_manual(
+                p_instance, &effective_command, motor_output))
+        {
+            pid_auv_control_stop_preserve_target(p_instance);
+            return PID_AUV_CONTROL_ERROR_PARAMETER;
+        }
+        return pid_auv_control_write_motors(p_instance, motor_output);
+    }
+    if (p_instance->history.sensor_loss_recovery_pending)
+    {
+        p_instance->target.depth_m = (float)feedback.depth_mm *
+            PID_AUV_CONTROL_DEPTH_MM_TO_M;
+        p_instance->target.depth_valid = true;
+        p_instance->target.yaw_deg = feedback.yaw_deg;
+        p_instance->target.yaw_valid = true;
+        pid_auv_control_reset_pid_group(&p_instance->pid);
+        effective_command.lx = 0;
+        effective_command.ly = 0;
+        effective_command.rx = 0;
+        effective_command.ry = 0;
+        effective_command.flags &= (uint8_t)~(
+            PID_AUV_CONTROL_FLAG_DEPTH_TARGET |
+            PID_AUV_CONTROL_FLAG_ATTITUDE);
+        p_instance->history.previous_lx = 0.0F;
+        p_instance->history.previous_ly = 0.0F;
+        p_instance->history.sensor_loss_recovery_pending = false;
     }
 
     // 根据两次execute的时间差计算实际控制周期，异常时回退到固定周期
@@ -1526,7 +1617,7 @@ pid_auv_control_status_t pid_auv_control_execute(
     status = pid_auv_control_calculate(
         p_instance,
         &feedback,
-        p_command,
+        &effective_command,
         dt_s,
         motor_output);
     if (PID_AUV_CONTROL_OK != status)
